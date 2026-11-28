@@ -5,9 +5,12 @@ Status: **both stages built on 22 Nov 2026 as opt-in keys. Stage 1 (the by-rule 
 `address`) was built untrained on 22 Nov; its screens and a 27k-window run followed on 23 Nov
 ([Trained](#trained-23-nov-2026)): the HSN's own write (`word`) with `train.tbptt_windows=3`
 passes the 27k bar on both sets and ties the table.** Since 26 Nov 2026 it is a recipe,
-`hsn_t_memory_words_carry_bal_qk_write.yaml` ([The recipe](#the-recipe-26-nov-2026)). Stage 2 is
-described in ["Stage 2"](#stage-2-the-hsns-write-and-candidate-2) at the end; the sections
-before it are stage 1's, as written. Branch `claude/word-cells` (on main 30bb802). The design is
+`hsn_t_memory_words_carry_bal_qk_write.yaml` ([The recipe](#the-recipe-26-nov-2026)), and since
+28 Nov 2026 also with a reader of seven blocks and a bank of two units,
+`hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml`
+([The reader-shift recipe](#the-reader-shift-recipe-28-nov-2026)). Stage 2 is described in
+["Stage 2"](#stage-2-the-hsns-write-and-candidate-2) at the end; the sections before it are
+stage 1's, as written. Branch `claude/word-cells` (on main 30bb802). The design is
 `~/hsn-handoff/MEMORY-REDESIGN-2026-11-22.md` (candidate 1), which answers the diagnosis of
 `~/hsn-experiments/qknorm-runs/links_probe/RESULTS.md`. The user approved it on 22 Nov 2026 with
 two decisions: the identity question is accepted (below), and the build is staged.
@@ -557,3 +560,108 @@ GDN-w / TXL-w / bar:
   (TXL-w 1e-3, GDN-w 2e-3), not tuned at this size.
 - One accuracy run with the compiled reader (code native, seed 0); the other six sets ran
   without it.
+
+## The reader-shift recipe (28 Nov 2026)
+
+`configs/experiments/hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml` (the user's decision of 28
+Nov 2026: "make it a new recipe") is the recipe above with the size-matched reader shift of the
+first-mention investigation (`docs/first_mention.md`, "Follow-up: the size-matched reader"):
+`model.reader_layers=7`, `model.reader_rotary_pairs=[20,20,20,20,20,20,0]`,
+`model.reader_qk_norm=[false,false,false,false,false,false,true]` (the recipe's pattern: only the
+top block unrotated, only its queries and keys normalised) and `model.n_units=2`. 3,344,267
+trainable parameters, 61,422 (1.8 %) fewer than the recipe's 3,405,689: the reader 1,278,480 ->
+2,206,320, the unit bank 1,315,328 -> 328,832, the scorer's unit outputs 3,688 -> 922. The bank
+holds two units, not eight; it is still the shared bank with its α mix, and the cells, the
+graph, the messages, ε, the gate, the router's K = 12 and q, the keyed cells and the decoder D
+are the recipe's. Its CUDA arm's lines are the recipe's (with `hardware.reader_compile=default`);
+`model.word_contexts` stays a data line of each set. The header gives where each run came from;
+`tests/test_hsn_t_memory_words_carry_bal_qk_write_r7u2_recipe.py` pins the file to the recipe and
+to the measured arms (`8ad2ae49e2f57f7a`, code native without the compiled reader;
+`dcfded8be9f7f36e`, bio prose with it).
+
+Runs as in "The recipe (26 Nov 2026)": 27k windows (9,000 steps x 3 windows for the HSN-T arms,
+27,000 x 1 for the others), batch 32 x 256, seed 0, alone on the local RTX 3060; dev bits per
+byte / next-byte accuracy % on the whole dev set. The reader shift: specs `fields_27k_fm_shift`
+(code native, chem prose; without the compiled reader) and `fields_27k_fm_shift_all` (the other
+five sets with `hardware.reader_compile=default`; seed 1 on code native and chem prose without
+it), tree 115cbaf, in `~/hsn-experiments/first-mention`. The other columns are the section
+above's runs, all without the compiled reader (on code native the recipe with it tied: 0.9711 /
+80.99 against 0.9708 / 80.98).
+
+| Set | Reader shift (160 x 7, 2 units) | Recipe (HSN write, 160 x 4, 8 units) | GDN-w | TXL-w | Bar |
+|---|---|---|---|---|---|
+| code native | 0.9328 / 81.66 | 0.9708 / 80.98 | 0.9491 / 80.93 | 0.9646 / 80.92 | 0.9941 / 80.52 |
+| bio prose | 1.2102 / 74.82 | 1.2436 / 74.17 | 1.2496 / 73.72 | 1.2414 / 74.12 | 1.2824 / 73.32 |
+| code prose | 1.2095 / 76.06 | 1.2389 / 75.52 | 1.1900 / 76.06 | 1.2247 / 75.70 | 1.2960 / 74.53 |
+| chem prose | 1.2293 / 75.12 | 1.2553 / 74.61 | 1.2273 / 74.78 | 1.2852 / 73.84 | 1.2714 / 74.28 |
+| phys prose | 1.1607 / 75.77 | 1.1889 / 75.22 | 1.1970 / 74.92 | 1.1929 / 75.00 | 1.2006 / 74.94 |
+| phys native | 1.3130 / 73.83 | 1.3534 / 73.22 | 1.3435 / 72.79 | 1.3425 / 73.11 | 1.3690 / 72.63 |
+| chem native (SMILES) | 0.8611 / 78.81 | 0.8745 / 78.52 | 0.8416 / 79.28 | 0.8615 / 78.88 | 0.8622 / 78.85 |
+| mean | 1.1309 / 76.58 | 1.1608 / 76.03 | 1.1426 / 76.07 | 1.1590 / 75.94 | 1.1822 / 75.58 |
+| ms a window alone (run medians) | 52 - 56 with the compiled reader; 61 - 63 without (code native, chem prose) | 54 - 61; 45.9 with the compiled reader (code native) | 60 | 19 | 29 |
+
+- **The reader shift is better than the recipe on all seven sets in both measures**: by 0.013
+  to 0.040 bits (mean 0.030) and 0.29 to 0.68 points.
+- **Against the bar it is better on six sets; chem native is a tie** (0.8611 / 78.81 against
+  0.8622 / 78.85; the recipe was 0.012 bits behind there).
+- **Against GDN-w it is better on the mean** (1.1309 against 1.1426 bits, 76.58 against 76.07 %)
+  and on four sets in both measures. GDN-w is better in bits on code prose and chem native (by
+  0.0195 on each) and in accuracy on chem native (79.28 against 78.81); code prose ties in
+  accuracy (76.06 each), and chem prose is a tie in bits (1.2273 against 1.2293) and the reader
+  shift's in accuracy (75.12 against 74.78): bits and accuracy rank them differently there.
+- Against TXL-w it is better in bits on all seven sets; on chem native only by 0.0004, a tie,
+  and TXL-w has the better accuracy there (78.88 against 78.81).
+- A step is 0.1556 to 0.1694 s with the compiled reader (bio prose 0.1558, code prose 0.1578,
+  phys prose 0.1556, phys native 0.1599, chem native 0.1694) and 0.1825 (code native) and
+  0.1884 s (chem prose) without it. The recipe on the same tree (`docs/wcells_speed.md`): 0.1384
+  on bio prose with the compiled reader, 0.1508 on code native without it.
+- **Seed 1** (code native and chem prose, without the compiled reader): code native 0.9455 /
+  81.45 (seed 0 0.9328 / 81.66); chem prose 1.2251 / 75.20 (seed 0 1.2293 / 75.12) against the
+  recipe's seed 1 1.2523 / 74.68 and the bar's 1.2684 / 74.35.
+
+### Recall by distance (reader shift)
+
+Accuracy %, the same dev text as above (the first 6M bytes at most;
+`~/hsn-experiments/first-mention/fm_summary.py` and `wcells-runs/swap/goal_scores_gdn.json`),
+reader shift / recipe / GDN-w / TXL-w / bar:
+
+| Set | First mentions | Rare repeats 1024+ bytes back |
+|---|---|---|
+| code native | 74.78 / 73.81 / 75.33 / 75.04 / 74.91 | 77.49 / 76.39 / 71.81 / 69.95 / 69.72 |
+| bio prose | 77.50 / 76.63 / 78.51 / 77.46 / 77.08 | 82.45 / 81.39 / 75.58 / 71.61 / 71.11 |
+| code prose | 74.91 / 74.32 / 76.20 / 75.36 / 74.12 | 74.39 / 73.48 / 69.34 / 65.01 / 62.80 |
+| chem prose | 74.28 / 73.53 / 76.68 / 75.25 / 75.46 | 69.02 / 67.95 / 59.66 / 56.81 / 57.01 |
+| phys prose | 80.22 / 79.57 / 81.43 / 80.32 / 80.06 | 81.56 / 79.95 / 73.67 / 71.93 / 71.52 |
+| phys native | 73.11 / 72.60 / 74.49 / 73.85 / 73.75 | 67.30 / 64.67 / 55.46 / 53.98 / 53.84 |
+| chem native (SMILES) | 75.51 / 75.32 / 76.11 / 75.60 / 75.68 | (25 such bytes: no row) |
+| mean | 75.76 / 75.11 / 76.96 / 76.13 / 75.87 | |
+
+- **First mentions rise on every set against the recipe**, by 0.19 (SMILES) to 0.97 points (code
+  native), mean 0.65; the recipe's mean gap to the bar, 0.75 points, is 0.11 now.
+- **Rare repeats 1024+ bytes back rise too**, by 0.91 to 2.63 points: the smaller bank costs no
+  recall. The reader shift is the best of the five there on all six sets, 5.1 to 11.8 points over
+  the better of GDN-w and TXL-w (GDN-w on each). Rare repeats 256-1023 bytes back are better than
+  the recipe's on all seven sets.
+- Seed 1: first mentions 74.40 on code native (seed 0 74.78) and 74.28 on chem prose (seed 0
+  74.28; the recipe's seed 1 73.58, the bar's 75.41).
+
+### What it loses, and what is open
+
+- **GDN-w is still better on first mentions on every set**, by 0.55 to 2.40 points (mean 1.20).
+  **TXL-w is better on six of the seven** (all but bio prose, by 0.09 to 0.97), and **the bar on
+  four** (code native -0.13, chem prose -1.18, phys native -0.64, chem native -0.17; mean 75.76
+  against 75.87).
+- **GDN-w is better in bits on code prose and chem native** (by 0.0195 on each); chem prose is a
+  tie.
+- **GDN-w still leads rare repeats 256-1023 bytes back on code native** (82.18 against 80.98) and
+  **code prose** (79.68 against 78.06).
+- **A step is about 13 % slower than the recipe's with the compiled reader** (bio prose 0.1558
+  against 0.1384 s) **and about 21 % slower without it** (code native 0.1825 against 0.1508).
+  TXL-w runs about 2.8 times as fast a window (19 ms against 52 to 56).
+- **The bank of units is 2** (the recipe's is 8): the cells have two units to choose from. A
+  reader of eight blocks would fit only with a bank of one (3,488,670 parameters).
+- **One seed on five sets.** Code native's seed pair differs by 0.013 bits (0.012 on the scorer's
+  text) and 0.38 points of first mentions, more than the earlier seed pairs of the recipe and the
+  bar (0.0003 to 0.011 bits on the whole dev set, 0.00 to 0.15 points of first mentions).
+- A reader 160 x 6 with a bank of 4 units (3,364,741 parameters) is under test.
+- One seed for the comparisons with TXL-w and GDN-w, at their 2M learning rates.
