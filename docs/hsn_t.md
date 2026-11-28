@@ -397,6 +397,17 @@ DeltaNet widened to its size is better on mean bits; Transformer-XL widened to i
 them and runs 2.4 to 3.2 times as fast; and the recipe is the worst of the four on first mentions
 on all but one set (open). Evidence in its header and in the amendment, "The recipe (26 Nov
 2026)".
+`hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml` (the user's decision of 28 Nov 2026) is that
+recipe with the size-matched reader shift of `docs/first_mention.md`: a reader of seven blocks
+(`model.reader_layers=7`, the top block alone unrotated and normalised) and a bank of two units
+(`model.n_units=2`; the recipe has eight), 3,344,267 parameters against 3,405,689. At 27k windows
+it is better than the recipe on all seven field sets in bits, accuracy, first mentions (mean
++0.65 points) and rare repeats 1024+ bytes back; it has the best mean bits of the five models
+compared (1.1309, Gated DeltaNet widened 1.1426). Gated DeltaNet is still better on first
+mentions on every set, Transformer-XL on six and the bar on four; Gated DeltaNet is better in
+bits on code prose and chem native; a step is about 13 % slower than the recipe's with the
+compiled reader, and the cells have two units to choose from. One seed on five sets. Evidence in
+its header and in the amendment, "The reader-shift recipe (28 Nov 2026)".
 
 ## Reach dropout (`train.reach_dropout`)
 
