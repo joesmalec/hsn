@@ -5,7 +5,8 @@ investigation: per-position scoring of existing checkpoints and six config-only 
 **No code of the repository is changed** (this document is the branch's only change). Local RTX
 3060, seed 0, one run each unless a line says otherwise. Scripts, dumps, specs, chain scripts
 and logs are in `~/hsn-experiments/first-mention/` (its `README.md`); the runs were made from a
-detached tree at `115cbaf` (`/home/joe/hsn-first-mention-run`).
+detached tree at `115cbaf` (`/home/joe/hsn-first-mention-run`). The size-matched reader shift
+of section 6 ran on 27 Nov 2026: "Follow-up: the size-matched reader" at the end.
 
 - **The HSN write** is HSN-T with the keyed word cells written by the HSN's own cell update
   (`docs/amendments/word_cells.md`: `model.word_cells=hash model.word_cells_value=word`,
@@ -675,3 +676,79 @@ GDN-w has no per-position dump (another environment); its row is the scorer's.
 - `runs/`: the six runs with their last checkpoints; `experiments.sqlite` their database;
   `runs_fm1.sh`, `runs_fm2.sh`, `runs_fm5.sh`, `runs_fm7.sh` the chains that ran (run lines
   `ffm1` to `ffm6` in `~/hsn-experiments/overnight/overnight.log`).
+
+## Follow-up: the size-matched reader (27 Nov 2026)
+
+The reader shift of "What I would run next" (item 2) ran on 27 Nov 2026 on all seven sets: the
+HSN write with the reader 160 x 7 (the top block unrotated and normalised, as the HSN write's)
+and a unit bank of 2, 3,344,267 parameters against 3,405,689, 9,000 steps of 3 windows, seed 0;
+seed 1 on code native and chem prose. Specs `fields_27k_fm_shift.yaml` (code native, chem prose)
+and `fields_27k_fm_shift_all.yaml` (the other five, seed 1), tree `115cbaf`, run lines `ffm7` to
+`ffm15`. Code native and chem prose ran without `hardware.reader_compile`, the other five sets
+with it (on code native the compiled reader tied the HSN write's quality, `word_cells.md`). Since
+28 Nov 2026 it is a recipe, `hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml`
+(`docs/amendments/word_cells.md`, "The reader-shift recipe (28 Nov 2026)"). Scored as above
+(`fm_dump_rc.py` reads the compiled reader's runs eagerly); GDN-w's row is the scorer's.
+
+First mentions:
+
+| Set | HSN write | Reader shift | Bar | TXL-w | GDN-w | Shift - HSN write | Shift - bar |
+|---|---|---|---|---|---|---|---|
+| code native | 73.81 / 1.2724 | 74.78 / 1.2224 | 74.91 / 1.2087 | 75.04 / 1.1995 | 75.33 / 1.1857 | +0.97 / -0.0500 | -0.13 / +0.0137 |
+| bio prose | 76.63 / 1.0143 | 77.50 / 0.9752 | 77.08 / 0.9908 | 77.46 / 0.9744 | 78.51 / 0.9270 | +0.87 / -0.0391 | +0.42 / -0.0156 |
+| code prose | 74.32 / 1.1938 | 74.91 / 1.1634 | 74.12 / 1.2007 | 75.36 / 1.1384 | 76.20 / 1.0975 | +0.59 / -0.0304 | +0.79 / -0.0373 |
+| chem prose | 73.53 / 1.1728 | 74.28 / 1.1396 | 75.46 / 1.0841 | 75.25 / 1.0947 | 76.68 / 1.0362 | +0.75 / -0.0332 | -1.18 / +0.0555 |
+| phys prose | 79.57 / 0.8708 | 80.22 / 0.8416 | 80.06 / 0.8473 | 80.32 / 0.8355 | 81.43 / 0.7854 | +0.65 / -0.0292 | +0.16 / -0.0057 |
+| phys native | 72.60 / 1.2275 | 73.11 / 1.2015 | 73.75 / 1.1678 | 73.85 / 1.1662 | 74.49 / 1.1354 | +0.51 / -0.0260 | -0.64 / +0.0337 |
+| chem native (SMILES) | 75.32 / 1.0001 | 75.51 / 0.9856 | 75.68 / 0.9847 | 75.60 / 0.9818 | 76.11 / 0.9616 | +0.19 / -0.0145 | -0.17 / +0.0009 |
+| mean | 75.11 | 75.76 | 75.87 | 76.13 | 76.96 | +0.65 | -0.11 |
+
+- **Verdict: the reader's share of the parameters gives back most of the first-mention loss
+  without the size.** +0.19 to +0.97 points on every set (mean +0.65), of the HSN write's mean
+  0.75 behind the bar; on code native and chem prose it is 0.97 of the 160 x 8 reader's 1.25 and
+  0.75 of its 1.01 (runs 1 and 2, 4.64M), at 1.8 % fewer parameters than the HSN write.
+- **The gain is on the bytes the keyed read leaves alone**: first mentions that read no entry
+  rise by 0.24 to 0.92 points (code native 77.44 against 76.52, chem prose 81.78 against 81.18).
+  The read's own cost at first mentions is what it was (on - zeroed: +0.39 code native, -0.47
+  chem prose, -0.14 to -0.47 on the other prose and native sets, -0.01 SMILES; the HSN write
+  +0.38, -0.45, -0.15 to -0.39, -0.02): it is still the price of the prefix key.
+- **The smaller bank costs no recall.** Rare repeats 1,024+ bytes back rise by 0.91 to 2.63
+  points on the six sets that have them (code native 77.49 against 76.39, chem prose 69.02
+  against 67.95, phys native 67.30 against 64.67; the 160 x 8 reader had 77.46 and 69.04), and
+  rare repeats 256-1023 rise on all seven sets.
+- **Seed 1** (the scorer's text): code native first mentions 74.40 (seed 0 74.78), all bytes
+  81.36 / 0.9507 (81.56 / 0.9384); chem prose first mentions 74.28 (seed 0 74.28; the HSN write's
+  seed 1 73.58, the bar's 75.41), all bytes 75.27 / 1.2202 (75.17 / 1.2260).
+
+The bad news:
+
+- **It does not reach the bar on every set.** The bar is still ahead on four of seven (chem
+  prose by 1.18 points, phys native 0.64, chem native 0.17, code native 0.13); the parts this
+  shift does not touch, the three-window step and the read at the byte, remain. In bits the bar
+  is ahead on the same four.
+- **GDN-w is ahead on first mentions on every set** (by 0.55 to 2.40 points, mean 1.20) and
+  TXL-w on six of the seven (all but bio prose, by 0.09 to 0.97 points; in bits TXL-w is ahead
+  on all seven: on bio prose 0.9744 against 0.9752, so accuracy and bits rank them differently
+  there). GDN-w still leads rare repeats 256-1023 bytes back on code native (82.18 against
+  80.98) and code prose (79.68 against 78.06).
+- **The bank has two units**, not eight: the cells have two units to choose from.
+- **It is slower**: 155.6 to 169.4 ms a step with the compiled reader on five sets (the HSN write
+  138.4 on bio prose in `docs/wcells_speed.md`'s timing, so about 13 % slower), 182.5 and 188.4
+  ms without it on code native and chem prose (the HSN write 150.8 on code native on the same
+  tree, about 21 %). TXL-w is about 2.8 times as fast a window.
+- **One seed on five sets**, and code native's seed pair differs by 0.38 points of first
+  mentions and 0.012 bits over all bytes, more than the earlier seed pairs of the HSN write and
+  the bar (0.00 to 0.15 points, 0.0003 to 0.005 bits).
+- A reader 160 x 6 with a bank of 4 units (3,364,741 parameters) is under test.
+
+| Run | Set | Seed | `reader_compile` | ms / step (check / run median) | Dev, whole set |
+|---|---|---|---|---|---|
+| 7 | code native | 0 | off | 181 / 183 | 81.66 / 0.9328 |
+| 8 | chem prose | 0 | off | 188 / 188 | 75.12 / 1.2293 |
+| 9 | bio prose | 0 | default | 156 / 156 | 74.82 / 1.2102 |
+| 10 | code prose | 0 | default | 157 / 158 | 76.06 / 1.2095 |
+| 11 | phys prose | 0 | default | 154 / 156 | 75.77 / 1.1607 |
+| 12 | phys native | 0 | default | 158 / 160 | 73.83 / 1.3130 |
+| 13 | chem native | 0 | default | 169 / 169 | 78.81 / 0.8611 |
+| 14 | code native | 1 | off | 182 / 182 | 81.45 / 0.9455 |
+| 15 | chem prose | 1 | off | 190 / 189 | 75.20 / 1.2251 |
