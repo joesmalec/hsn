@@ -665,3 +665,164 @@ reader shift / recipe / GDN-w / TXL-w / bar:
   bar (0.0003 to 0.011 bits on the whole dev set, 0.00 to 0.15 points of first mentions).
 - A reader 160 x 6 with a bank of 4 units (3,364,741 parameters) is under test.
 - One seed for the comparisons with TXL-w and GDN-w, at their 2M learning rates.
+
+## Fair baselines (29 Nov 2026)
+
+The comparisons above ran TXL-w and GDN-w at their 2M learning rates (TXL-w 1e-3, GDN-w 2e-3)
+on one seed ("What it loses, and what is open"). This section gives a learning-rate check, both
+seeds of both baselines at the chosen rates, the reader shift's seed 1 on the five other sets
+and the 6-block reader that was under test. Runs as above: 27k windows (9,000 steps x 3 windows
+for the HSN-T arms, 27,000 x 1 for the baselines), batch 32 x 256, alone on the local RTX 3060;
+dev bits per byte / next-byte accuracy % on the whole dev set.
+
+### The learning-rate check
+
+Code native and chem prose, seed 0. The rule: the lowest mean bits over the two sets. TXL-w's
+1e-3 and GDN-w's 2e-3 rows are the runs of the tables above.
+
+| Learning rate | TXL-w code native | TXL-w chem prose | TXL-w mean bits | GDN-w code native | GDN-w chem prose | GDN-w mean bits |
+|---|---|---|---|---|---|---|
+| 2.5e-4 | 0.9818 / 80.66 | 1.2817 / 73.95 | 1.1318 | 0.9520 / 80.99 | 1.2499 / 74.38 | 1.1010 |
+| 5e-4 | 0.9609 / 80.99 | 1.2815 / 73.91 | 1.1212 | 0.9318 / 81.35 | 1.2280 / 74.79 | 1.0799 |
+| 1e-3 | 0.9646 / 80.92 | 1.2852 / 73.84 | 1.1249 | 0.9386 / 81.18 | 1.2266 / 74.84 | 1.0826 |
+| 2e-3 | 0.9946 / 80.48 | 1.3077 / 73.43 | 1.1512 | 0.9491 / 80.93 | 1.2273 / 74.78 | 1.0882 |
+| 4e-3 | - | - | - | 0.9524 / 80.86 | 1.2587 / 74.31 | 1.1056 |
+
+- **Chosen: TXL-w 5e-4 (mean 1.1212) and GDN-w 5e-4 (mean 1.0799).** Both are bracketed: the
+  next rate down is worse (1.1318 and 1.1010). GDN-w's 1e-3 is 0.0027 behind (1.0826), a gap
+  inside the seed spread below, and is the better of the two on chem prose (1.2266 against
+  1.2280).
+
+### Seven sets, two seeds
+
+The baselines at 5e-4, seeds 0 and 1. The reader shift's seed 0, and its seed 1 on code native
+and chem prose, are the section above's runs; its seed 1 on the other five sets is new (spec
+`fields_27k_fm_shift_all`, with the compiled reader). Two-seed means:
+
+| Set | Reader shift | GDN-w 5e-4 | TXL-w 5e-4 |
+|---|---|---|---|
+| code native | 0.9392 / 81.56 | 0.9514 / 80.95 | 0.9578 / 81.07 |
+| bio prose | 1.2096 / 74.83 | 1.2667 / 73.38 | 1.2368 / 74.23 |
+| code prose | 1.2067 / 76.11 | 1.2190 / 75.53 | 1.2193 / 75.84 |
+| chem prose | 1.2272 / 75.16 | 1.2369 / 74.62 | 1.2610 / 74.37 |
+| phys prose | 1.1621 / 75.75 | 1.1880 / 75.06 | 1.1851 / 75.20 |
+| phys native | 1.3252 / 73.76 | 1.3459 / 72.78 | 1.3576 / 72.83 |
+| chem native (SMILES) | 0.8615 / 78.80 | 0.8426 / 79.28 | 0.8626 / 78.85 |
+| mean | 1.1331 / 76.56 | 1.1501 / 75.94 | 1.1543 / 76.05 |
+| ms a window alone (run medians) | 52 - 56 with the compiled reader; 61 - 63 without (code native, chem prose) | 60 | 19 |
+
+Each seed:
+
+| Set | Reader shift s0 | Reader shift s1 | GDN-w s0 | GDN-w s1 | TXL-w s0 | TXL-w s1 |
+|---|---|---|---|---|---|---|
+| code native | 0.9328 / 81.66 | 0.9455 / 81.45 | 0.9318 / 81.35 | 0.9709 / 80.55 | 0.9609 / 80.99 | 0.9546 / 81.15 |
+| bio prose | 1.2102 / 74.82 | 1.2090 / 74.83 | 1.2655 / 73.40 | 1.2678 / 73.36 | 1.2421 / 74.11 | 1.2314 / 74.34 |
+| code prose | 1.2095 / 76.06 | 1.2039 / 76.15 | 1.2221 / 75.48 | 1.2159 / 75.58 | 1.2184 / 75.85 | 1.2201 / 75.82 |
+| chem prose | 1.2293 / 75.12 | 1.2251 / 75.20 | 1.2280 / 74.79 | 1.2458 / 74.45 | 1.2815 / 73.91 | 1.2405 / 74.82 |
+| phys prose | 1.1607 / 75.77 | 1.1635 / 75.72 | 1.1769 / 75.25 | 1.1991 / 74.86 | 1.1820 / 75.26 | 1.1881 / 75.14 |
+| phys native | 1.3130 / 73.83 | 1.3374 / 73.69 | 1.3342 / 73.03 | 1.3576 / 72.52 | 1.3575 / 72.79 | 1.3577 / 72.87 |
+| chem native (SMILES) | 0.8611 / 78.81 | 0.8619 / 78.79 | 0.8439 / 79.26 | 0.8412 / 79.30 | 0.8617 / 78.88 | 0.8635 / 78.82 |
+| mean | 1.1309 / 76.58 | 1.1352 / 76.55 | 1.1432 / 76.08 | 1.1569 / 75.80 | 1.1577 / 75.97 | 1.1508 / 76.14 |
+
+- **The reader shift is the best of the three on six of the seven sets in both measures** (the
+  two-seed means), and on the mean: ahead of GDN-w by 0.017 bits and 0.62 points, of TXL-w by
+  0.021 bits and 0.51 points. On seed 0 alone GDN-w is ahead in bits on code native (0.9318
+  against 0.9328) and chem prose (1.2280 against 1.2293); on seed 1 the reader shift is ahead on
+  both.
+- **GDN-w wins chem native (SMILES) on both seeds**, in both measures, by 0.019 bits on the mean
+  (0.8426 against 0.8615). TXL-w ties the reader shift there in bits (0.8626 against 0.8615) with
+  slightly better accuracy (78.85 against 78.80).
+- Bits and accuracy rank the two baselines differently: GDN-w is ahead of TXL-w in mean bits
+  (1.1501 against 1.1543), TXL-w ahead in mean accuracy (76.05 against 75.94).
+- **The new rates moved the seven-set means little.** On seed 0, GDN-w at 5e-4 is 1.1432 /
+  76.08 against 1.1426 / 76.07 at 2e-3, TXL-w at 5e-4 1.1577 / 75.97 against 1.1590 / 75.94 at
+  1e-3.
+- **GDN-w's chosen rate does not carry to every set.** At its old 2e-3 (seed 0) it was better on
+  bio prose (1.2496) and code prose (1.1900) than at 5e-4 (1.2655, 1.2221). At 2e-3 it beats the
+  reader shift on code prose by 0.017 bits (1.1900 against the two-seed mean 1.2067) at about
+  the same accuracy (76.06 against 76.11). TXL-w at 1e-3 was better on phys native (1.3425
+  against 1.3575).
+- **Each baseline at its best rate per set** (seed 0, the rate picked on the dev set it is
+  scored on, among the rates run on that set): GDN-w 1.1358 (5e-4 on code native, phys prose,
+  phys native; 1e-3 on chem prose; 2e-3 on bio prose, code prose, chem native), TXL-w 1.1555
+  (5e-4 on code native, code prose, chem prose, phys prose; 1e-3 on bio prose, phys native, chem
+  native). The reader shift's seed 0, at one rate for all sets, is 1.1309: still ahead, by 0.005
+  and 0.025 bits.
+- **GDN-w's seeds differ widely**: seed 1 is worse on four sets by 0.018 to 0.039 bits (code
+  native 0.9709 against 0.9318). No divergences, rollbacks or skipped steps on any GDN-w run;
+  seed 1's dev curve trails from the first evaluation (code native at steps 9,000 / 18,000 /
+  27,000: 1.1819 / 1.0318 / 0.9709 against 1.1149 / 0.9848 / 0.9318). Seed variance, not a
+  fault. TXL-w's widest pair is chem prose, 0.041 bits the other way (seed 1 1.2405 against
+  1.2815); the reader shift's is phys native, 0.024 (below).
+- **TXL-w is still about 2.8 times as fast a window** (19 ms against 52 to 56). Every run passed
+  the 0.5 s/step alone check (the reader shift 0.155 to 0.189 s a step).
+
+### The reader shift's seed 1
+
+Seed 1 on the five other sets ran with the compiled reader (code native and chem prose without
+it, as seed 0). Accuracy % on the first 6M bytes of dev at most
+(`~/hsn-experiments/first-mention/fm_summary.py`), seed 1 (seed 0):
+
+| Set | First mentions | Rare repeats 1024+ bytes back |
+|---|---|---|
+| code native | 74.40 (74.78) | 77.09 (77.49) |
+| bio prose | 77.47 (77.50) | 82.79 (82.45) |
+| code prose | 75.08 (74.91) | 75.02 (74.39) |
+| chem prose | 74.28 (74.28) | 69.89 (69.02) |
+| phys prose | 80.14 (80.22) | 81.72 (81.56) |
+| phys native | 73.12 (73.11) | 66.93 (67.30) |
+| chem native (SMILES) | 75.56 (75.51) | (no row) |
+| mean | 75.72 (75.76) | |
+
+- The seed pairs differ by 0.17 points of first mentions at most on the five new sets; code
+  native's 0.38 is still the widest.
+- **Phys native's pair differs by 0.024 bits on the whole dev set** (1.3374 against 1.3130) but
+  not on the first 6M bytes (1.2938 against 1.2945): the difference is in the rest of its dev
+  text.
+
+### The 6-block reader
+
+Reader 160 x 6 with a bank of 4 units, 3,364,741 parameters; specs `fields_27k_fm_shift6`
+(code native, chem prose, without the compiled reader) and `fields_27k_fm_shift6_all` (the other
+five, with it), seed 0, tree 115cbaf. Against the reader shift's seed 0:
+
+| Set | 6-block (160 x 6, 4 units) | Reader shift (160 x 7, 2 units) | ms / step (6-block / reader shift) |
+|---|---|---|---|
+| code native | 0.9447 / 81.46 | 0.9328 / 81.66 | 174 / 183 |
+| bio prose | 1.2212 / 74.61 | 1.2102 / 74.82 | 150 / 156 |
+| code prose | 1.2163 / 75.91 | 1.2095 / 76.06 | 152 / 158 |
+| chem prose | 1.2232 / 75.23 | 1.2293 / 75.12 | 179 / 188 |
+| phys prose | 1.1647 / 75.70 | 1.1607 / 75.77 | 150 / 156 |
+| phys native | 1.3311 / 73.66 | 1.3130 / 73.83 | 154 / 160 |
+| chem native (SMILES) | 0.8603 / 78.81 | 0.8611 / 78.81 | 164 / 169 |
+| mean | 1.1374 / 76.48 | 1.1309 / 76.58 | |
+
+- **Verdict: the reader shift is ahead on five of the seven sets** in both measures, by 0.004
+  to 0.018 bits. The 6-block reader is ahead on chem prose (1.2232 / 75.23 against 1.2293 /
+  75.12) and ties chem native (0.8603 against 0.8611, 78.81 each). First mentions (capped dev,
+  mean of seven): 75.61 against 75.76. The reader shift stayed the recipe (PR #118).
+- The 6-block reader is 3 to 5 % faster a step (run medians).
+
+### What this settles, and what is open
+
+Settled, from the list above: "One seed on five sets" (the reader shift has two seeds on all
+seven), "A reader 160 x 6 with a bank of 4 units ... is under test" (it is behind on five of
+seven) and "One seed for the comparisons with TXL-w and GDN-w, at their 2M learning rates" (two
+seeds at checked rates). Still open:
+
+- **First mentions against the baselines.** The "Recall by distance (reader shift)" table above
+  scored the baselines at their 2M rates; they were not re-scored at 5e-4.
+- **SMILES**: GDN-w is ahead on chem native on both seeds.
+- **Speed against TXL-w**: about 2.8 times.
+
+### Where things are
+
+In `~/hsn-experiments`: specs `fair-baselines/specs/fields_27k_goal_txlw_lr.yaml` and
+`fields_27k_goal_gdnw_lr.yaml` (the check: TXL-w 5e-4 and 2e-3, GDN-w 1e-3 and 4e-3) and
+`fields_27k_goal_txlw_lrb.yaml` and `fields_27k_goal_gdnw_lrb.yaml` (the lower rates and the
+seeds: every set at three rates, seeds 0 and 1; only the named labels ran). TXL-w runs in
+`wcells-runs` (tree main 0024951), GDN-w runs in `fields-gdn` (tree `hsn-fields-run`, 3c85c2a);
+the reader shift's seed 1 and the 6-block reader in `first-mention` (tree 115cbaf). Result lines
+in `overnight/overnight.log`: tags `fair1` to `fair15` and `fbs1` to `fbs32` (`fair9`, `fair10`,
+`fbs7` and `fbs8` are the step-width runs of `docs/first_mention.md`), the 6-block reader `ffm16`
+to `ffm22`.
