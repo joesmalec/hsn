@@ -196,6 +196,8 @@ limit, fast cells (A8), the write gate (A10), the attention read of the cells, `
 `train.aux_enabled` (the expected cost leaves the block without a gradient).
 
 The kernels add: `n_units` a power of two, `N·M ≤ 512`, an in-degree of at most 8, fp32 state.
+The width: `model.d` to 256 at the recipe's shape since 6 December 2026 (119 before), `hidden`
+to 1,024; what binds per kernel is in `docs/kernel_width.md`.
 
 ## Equality
 
