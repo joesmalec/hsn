@@ -57,6 +57,7 @@ __all__ = [
     "EventKernels",
     "decide_shared_words",
     "finish_shared_words",
+    "finish_staged",
     "local_unsupported",
     "unsupported",
 ]
@@ -74,10 +75,25 @@ EDGE_THREADS = 256
 SUM_PIECES = 16
 
 
-def finish_shared_words(spec: EventSpec, threads: int = HEAD_THREADS) -> int:
-    """The dynamic shared memory of ``hsn_ev_finish`` in 4-byte words (its header's layout)."""
+def finish_shared_words(
+    spec: EventSpec, threads: int = HEAD_THREADS, *, staged: bool = True
+) -> int:
+    """The dynamic shared memory of ``hsn_ev_finish`` in 4-byte words (its header's layout).
+    ``staged=False``: the kernel's ``direct`` layout, without the row's staged state
+    ``[N, d + 1]`` (:func:`finish_staged`)."""
     N, K, d = spec.N, spec.K, spec.d
-    return N * (d + 1) + d + N + 4 * K + 3 * K * d + threads // 32
+    state = N * (d + 1) if staged else 0
+    return state + d + N + 4 * K + 3 * K * d + threads // 32
+
+
+def finish_staged(spec: EventSpec, threads: int = HEAD_THREADS) -> bool:
+    """Whether ``hsn_ev_finish`` stages the row's state in shared memory at this shape: it
+    does wherever that layout fits a block's 48 KiB (every shape the kernels took before
+    ``docs/kernel_width.md``, the recipe's ``d = 64`` among them: the same launches as before).
+    A wider state (``d >= 120`` at 64 cells and 12 slots) runs the kernel's ``direct`` layout,
+    which keeps the state on the tape: the same values, bit for bit, where both fit
+    (``tests/test_kernel_width.py``)."""
+    return 4 * finish_shared_words(spec, threads) <= window_kernels._MAX_SHARED_BYTES
 
 
 def decide_shared_words(spec: EventSpec, n_scalars: int) -> int:
@@ -102,7 +118,9 @@ def unsupported(spec: EventSpec, n_scalars: int, threads: int = HEAD_THREADS) ->
         return "the message graph's in-degree must be at most 8"
     if M * 16 + M * spec.A * 4 > threads or K * 16 > threads:
         return "the scorer's row terms need 16 lanes a unit and 4 a gate row"
-    words = max(finish_shared_words(spec, threads), decide_shared_words(spec, n_scalars))
+    # (hsn_ev_finish in the layout it would run: staged where that fits, else direct)
+    finish = finish_shared_words(spec, threads, staged=finish_staged(spec, threads))
+    words = max(finish, decide_shared_words(spec, n_scalars))
     if 4 * words > window_kernels._MAX_SHARED_BYTES:
         return "a kernel's shared memory exceeds 48 KiB at this shape"
     if spec.unit_act not in ACTIVATION_CODES or spec.front_act not in ACTIVATION_CODES:
@@ -149,7 +167,13 @@ class EventKernels:
     then also lays the block's written slots out in unit order and the reverse sweep writes
     ``dhid``, ``dy`` and the gate's cotangent at those rows
     (:class:`hsn.train.state_sweep.SweepKeep`). Without it the reverse sweep keeps ``dhid`` by
-    record, for :func:`hsn.train.event_fused.local_backward`."""
+    record, for :func:`hsn.train.event_fused.local_backward`.
+
+    ``stage_state``: whether ``hsn_ev_finish`` stages the row's state in shared memory.
+    ``None`` (default): where that layout fits (:func:`finish_staged`), so a shape the kernels
+    took before runs as before. ``False``: the ``direct`` layout whatever the shape (the tests
+    compare the two bit for bit); ``True`` is refused for a shape whose staged state does not
+    fit."""
 
     B: int
     E: int
@@ -258,11 +282,14 @@ class EventKernels:
         share: EventKernels | None = None,
         local: bool = False,
         pool: Any = None,
+        stage_state: bool | None = None,
     ) -> None:
         front_hidden = int(weights.front_q.shape[0])
         reason = unsupported(spec, n_scalars)
         if reason is None and local:
             reason = local_unsupported(spec, n_scalars)
+        if reason is None and stage_state and not finish_staged(spec):
+            reason = "the row's staged state does not fit hsn_ev_finish's shared memory"
         if reason is not None:
             raise ValueError(f"the event kernels do not take this shape: {reason}")
         if not window_kernels.available():
@@ -283,6 +310,8 @@ class EventKernels:
         self.forward_graph = forward_graph
         self.local_kernels = local
         self.pool = pool
+        #: Whether ``hsn_ev_finish`` stages the row's state (``stage_state``).
+        self.staged = finish_staged(spec) if stage_state is None else stage_state
         N, M, K, d, H, n, D = spec.N, spec.M, spec.K, spec.d, spec.H, spec.in_dim, spec.D
         self.Hf = front_hidden
         self.Hs = spec.front_s  # S's block of the front's hidden layer
@@ -475,7 +504,7 @@ class EventKernels:
                 device=self.device, product_dtype=self.product_dtype,
                 bias_in_product=self.bias_in_product, graph=self.graph,
                 forward_graph=self.forward_graph, share=self, local=self.local_kernels,
-                pool=self.pool,
+                pool=self.pool, stage_state=self.staged,
             )  # fmt: skip
             self._children[slots] = child
         return child
@@ -529,6 +558,7 @@ class EventKernels:
         E = self.E
         flags = (1 if t < E else 0) | (2 if t > 0 else 0) | (4 if self.half else 0)
         flags |= 64 if self.bias_in_product else 0
+        flags |= 0 if self.staged else 128  # direct: the state stays on the tape
         tensors = [
             self.h, self.q, self.q_pre, self.age, self.reset, self.live, self.static,
             self.front_q, back.cells, back.units, back.valid, self.out, self.b2_f,
@@ -539,10 +569,10 @@ class EventKernels:
             self.B, E, spec.N, spec.M, spec.K, spec.d, self.Hf, t, flags,
             ACTIVATION_CODES[spec.front_act],
         ]  # fmt: skip
+        shared = 4 * finish_shared_words(spec, staged=self.staged)
         window_kernels._extension().launch(
-            "hsn_ev_finish", self.B, HEAD_THREADS, 4 * finish_shared_words(spec), tensors, ints,
-            [spec.cand_eps],
-        )  # fmt: skip
+            "hsn_ev_finish", self.B, HEAD_THREADS, shared, tensors, ints, [spec.cand_eps]
+        )
 
     def _decide(self, t: int) -> None:
         """``hsn_ev_decide``: the scorer, the decision, the messages and the cell input."""
@@ -974,8 +1004,12 @@ class EventKernels:
             "E": self.E,
             "product_dtype": str(self.product_dtype),
             "bias_in_product": self.bias_in_product,
+            "staged": self.staged,
             "shared_bytes": 4
-            * max(finish_shared_words(self.spec), decide_shared_words(self.spec, self.S)),
+            * max(
+                finish_shared_words(self.spec, staged=self.staged),
+                decide_shared_words(self.spec, self.S),
+            ),
             "calls": self.calls,
         }
 
@@ -1007,10 +1041,13 @@ class EventKernelSet:
         forward_graph: bool = True,
         local: bool = False,
         pool: Any = None,
+        stage_state: bool | None = None,
     ) -> None:
         self.bias_in_product = bias_in_product
         self.graph = graph
         self.forward_graph = forward_graph
+        #: :class:`EventKernels`'s ``stage_state`` (``None``: staged where it fits).
+        self.stage_state = stage_state
         #: The parameters' backward on the card: hand :meth:`local` to the block.
         self.local_kernels = local
         #: The graph memory pool of every capture of the set (made at the first shape).
@@ -1068,6 +1105,7 @@ class EventKernelSet:
                 forward_graph=self.forward_graph,
                 local=self.local_kernels,
                 pool=self.pool,
+                stage_state=self.stage_state,
             )
             self.kernels[key] = root
         kern = root.at(need)
