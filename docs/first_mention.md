@@ -752,3 +752,69 @@ The bad news:
 | 13 | chem native | 0 | default | 169 / 169 | 78.81 / 0.8611 |
 | 14 | code native | 1 | off | 182 / 182 | 81.45 / 0.9455 |
 | 15 | chem prose | 1 | off | 190 / 189 | 75.20 / 1.2251 |
+
+## Follow-up: step width on the reader shift, and mixed widths (28-29 Nov 2026)
+
+Run 6 found that on chem prose the width of the step trades first mentions against the write's
+recall. Two runs a set test that on the reader shift (the recipe
+`hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml`, the follow-up above): code native and chem
+prose, seed 0, without `hardware.reader_compile`, against the reader shift's three-window pair
+(seeds 0 and 1, run lines `ffm7`, `ffm8`, `ffm14`, `ffm15`, also without it).
+
+- **Two-window steps**: `train.tbptt_windows=2 train.grad_accum=2`, 13,500 steps of 2 windows,
+  run 6 repeated on the reader shift. Spec
+  `~/hsn-experiments/first-mention/specs/fields_27k_fm_shift_seg2.yaml`, tree `115cbaf`, arm
+  ids `e7dea60dbd28e587` (code native) and `c46a63a7b0c6a048` (chem prose), run lines `fair9`
+  and `fair10`.
+- **Mixed widths**: an opt-in training key, `train.tbptt_wide_every` (n): every n-th optimiser
+  step is one gradient segment of `train.tbptt_windows` windows, the others are single-window
+  steps; the run's step count keeps the window budget. Built on branch `claude/mixed-width`
+  (`b6c5bcc`, its `docs/tbptt_windows.md`), not merged and not pushed. Off, training is
+  bit-identical to main (CPU and card); on, the write's own parameters get a gradient only on
+  the wide steps. Run with n = 3 (every third step the recipe's three windows): 16,200 steps,
+  27,000 windows; spec `~/hsn-experiments/mixed-width/specs/fields_27k_mw3.yaml`, tree
+  `b6c5bcc`, arm ids `612de581652185e9` (code native) and `d021380f1d6359fd` (chem prose), run
+  lines `fbs7` and `fbs8`.
+
+Scored as above: the whole dev set, and the classes on the first 6M bytes of dev at most
+(`fm_summary.py`).
+
+| Run | Dev, whole set | All bytes | First mentions | Rare repeats 256-1023 | Rare repeats 1,024+ |
+|---|---|---|---|---|---|
+| code native: three-window, seed 0 | 81.66 / 0.9328 | 81.56 / 0.9384 | 74.78 / 1.2224 | 80.98 / 0.9767 | 77.49 / 1.1477 |
+| code native: three-window, seed 1 | 81.45 / 0.9455 | 81.36 / 0.9507 | 74.40 / 1.2440 | 80.72 / 0.9927 | 77.09 / 1.1697 |
+| code native: **two-window** | 81.46 / 0.9451 | 81.36 / 0.9506 | 74.59 / 1.2327 | 79.94 / 1.0434 | 76.65 / 1.1955 |
+| code native: **mixed widths, n = 3** | 81.27 / 0.9578 | 81.15 / 0.9640 | 74.23 / 1.2526 | 79.55 / 1.0589 | 76.33 / 1.2114 |
+| chem prose: three-window, seed 0 | 75.12 / 1.2293 | 75.17 / 1.2260 | 74.28 / 1.1396 | 73.79 / 1.3684 | 69.02 / 1.5815 |
+| chem prose: three-window, seed 1 | 75.20 / 1.2251 | 75.27 / 1.2202 | 74.28 / 1.1381 | 74.37 / 1.3407 | 69.89 / 1.5224 |
+| chem prose: **two-window** | 75.28 / 1.2211 | 75.35 / 1.2164 | 74.74 / 1.1181 | 71.90 / 1.4875 | 68.07 / 1.6420 |
+| chem prose: **mixed widths, n = 3** | 74.85 / 1.2451 | 74.90 / 1.2420 | 74.14 / 1.1455 | 70.52 / 1.5568 | 65.95 / 1.7523 |
+
+Two-window steps, against the mean of the three-window pair:
+
+- **On chem prose the trade of run 6 holds**: first mentions +0.46 points, rare repeats 256-1023
+  -2.18 and 1,024+ -1.39, all bytes +0.13; on the whole dev set 0.006 bits better (1.2211
+  against 1.2272).
+- **On code native there is no first-mention gain** (74.59 against a pair mean of 74.59; the
+  pair itself differs by 0.38) and recall falls (-0.91 and -0.64 points); the whole dev set is
+  0.006 bits worse (0.9451 against 0.9392). So the trade does not carry to code native.
+- A window costs the same: a two-window step is 122 ms (code native) and 126 ms (chem prose),
+  run medians, 61 and 63 ms a window, against 182 to 183 and 188 to 189 ms for three windows (61
+  and 63 ms a window).
+
+Mixed widths:
+
+- **Verdict: worse than the three-window pair and than two-window steps on every column of both
+  sets.** Against the pair mean: the whole dev set 0.019 bits worse on code native (0.9578
+  against 0.9392) and 0.018 on chem prose (1.2451 against 1.2272); first mentions -0.36 and
+  -0.14 points; rare repeats 256-1023 -1.30 and -3.56; 1,024+ -0.96 and -3.51.
+- Recall falls as the write trains on one step in three, and first mentions do not gain, not
+  even on chem prose, where two-window steps gained 0.46.
+- A window costs about what it does in the recipe: the median step, a single-window one, is 63
+  ms (code native) and 66 ms (chem prose), against 61 and 63 ms a window for three-window steps.
+- **Dropped by the user on 30 Nov 2026** ("Let's drop the mixed width"). n = 6
+  (`fields_27k_mw6.yaml`) was not run; the branch stays unmerged as a record.
+
+Where things are: `~/hsn-experiments/first-mention` (`dumps/`, `fm_summary.py`, `specs/`, the
+two-window runs in `runs/fields_27k_fm_shift_seg2`) and `~/hsn-experiments/mixed-width` (its own
+database, `specs/`, `runs/`).
