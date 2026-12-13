@@ -29,6 +29,11 @@ adopted; first runs in progress.**
   (`docs/amendments/reader_qk_norm.md`): in the blocks it enables the attention's queries and
   keys are normalised per head before the rotation, which bounds the logits. At its default `false` the reader is unchanged, bit for
   bit, and the key is left out of the hash.
+- One more opt-in key of 12 Dec 2026, `model.reader_short_conv`
+  (`docs/amendments/reader_short_conv.md`): every reader block mixes its queries, keys and values
+  along the bytes with a short depthwise causal convolution (Gated DeltaNet's, without its SiLU),
+  which starts as the identity. At its default `0` the reader is unchanged, bit for bit, and the
+  key is left out of the hash.
 - One more opt-in key of 22 Nov 2026, `model.word_cells` (`docs/amendments/word_cells.md`;
   stage 1 of the memory redesign, the by-rule table control): keyed cells beside the routed
   ones, written at word ends under the word's first one to three bytes and read at every byte

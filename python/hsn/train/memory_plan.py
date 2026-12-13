@@ -149,7 +149,9 @@ def reader_param_count(m: ModelConfig) -> int:
     default reader (``w`` 64, two blocks) at ``V`` 256. With ``model.reader_position =
     learned`` the position table adds ``model.reader_positions × w``; the rotary positions
     have no parameter. ``model.reader_qk_norm`` adds ``2 w / heads`` in every block it enables
-    (the queries' and the keys' RMSNorm weights, shared by the heads)."""
+    (the queries' and the keys' RMSNorm weights, shared by the heads).
+    ``model.reader_short_conv = k`` adds ``3 w k`` in every block (the convolution's taps over
+    the queries', keys' and values' channels; no bias)."""
     if m.reader == "none":
         return 0
     w = m.reader_width
@@ -162,6 +164,7 @@ def reader_param_count(m: ModelConfig) -> int:
         + 2 * w
         + table
         + normed * 2 * (w // m.reader_heads)
+        + m.reader_layers * 3 * w * m.reader_short_conv
     )
 
 

@@ -488,6 +488,16 @@ class ModelConfig(_StrictModel):
     # block; a list: one entry for each block, first to last (as reader_rotary_pairs). false
     # (default): the reader as it was, the same parameters and outputs.
     reader_qk_norm: bool | list[bool] = False
+    # reader_short_conv = k (docs/amendments/reader_short_conv.md; opt-in, 12 Dec 2026): in every
+    # reader block the qkv map's output (the queries, keys and values, before reader_qk_norm and
+    # the rotation) is mixed along the bytes by a depthwise causal convolution of width k, Gated
+    # DeltaNet's short convolution without the SiLU of its feature map: u_t = y_t +
+    # sum_{j<k} W_j * y_{t-j}, a filter of k taps per channel that starts at zero (the block
+    # starts as without it), each tap reading only a byte of t's document. With reader_carry the
+    # last k - 1 inputs of every block ride in the reader's cache (k - 1 <= reader_carry), so
+    # windows read as one pass; without it a window's first positions read zeros before it.
+    # 0 (default): no convolution, the reader as it was. 1 is refused (it mixes no bytes).
+    reader_short_conv: int = Field(default=0, ge=0)
     # memory (docs/hsn_t_no_memory.md; opt-in, HSN-T only): false builds HSN-T without its
     # memory, a stateless model that is parallel over the window: the byte and context
     # embeddings, E, the reader, S and D, with no cells, router, units, graph, predictor or
@@ -784,6 +794,12 @@ class ModelConfig(_StrictModel):
                     "keys of model.reader's attention; set model.reader=transformer or leave "
                     "it false"
                 )
+            if self.reader_short_conv:
+                raise ValueError(
+                    f"model.reader_short_conv={self.reader_short_conv} convolves the queries, "
+                    "keys and values of model.reader's attention; set model.reader=transformer "
+                    "or leave it at 0"
+                )
         else:
             if self.address_gate_input == "reader_prev" and self.reader_width != self.d:
                 raise ValueError(
@@ -845,6 +861,18 @@ class ModelConfig(_StrictModel):
                 raise ValueError(
                     f"model.reader_top_words={self.reader_top_words} extends the carried span "
                     "of model.reader_carry, which is 0: set model.reader_carry > 0"
+                )
+            if self.reader_short_conv == 1:
+                raise ValueError(
+                    "model.reader_short_conv=1: a convolution of width 1 mixes no bytes; set 0 "
+                    "(off) or a width of 2 or more"
+                )
+            if self.reader_carry and self.reader_short_conv - 1 > self.reader_carry:
+                raise ValueError(
+                    f"model.reader_short_conv={self.reader_short_conv} reads "
+                    f"{self.reader_short_conv - 1} positions back, and the carried inputs ride "
+                    f"in the cache of model.reader_carry={self.reader_carry} positions: set "
+                    "model.reader_short_conv - 1 <= model.reader_carry"
                 )
             if self.reader_mask == "causal" and self.reader_span is not None:
                 raise ValueError(
@@ -2816,6 +2844,7 @@ HASH_OMIT_AT_DEFAULT: tuple[str, ...] = (
     "model.word_cells_gate_bias",
     "model.word_cells_kappa",
     "hardware.reader_compile",
+    "model.reader_short_conv",
 )
 
 #: Top-level sections that never enter :func:`canonical_json`, :func:`config_hash` or an arm id

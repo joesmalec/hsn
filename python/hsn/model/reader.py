@@ -129,6 +129,22 @@ values are not normalised and the softmax scale stays ``1 / sqrt(w / H)``, so a 
 and LayerNorm weights. With ``model.reader_carry`` the cache holds the normalised keys, the
 keys the same positions have in a pass without the cache. At false (the default) a block has
 no such parameter and runs the code it ran, bit for bit.
+
+A short causal convolution (``docs/amendments/reader_short_conv.md``; opt-in, 12 Dec 2026).
+``model.reader_short_conv = k``: in every block the output of the ``qkv`` map, ``y [B, T, 3 w]``
+(the queries, keys and values before the QK norm and the rotation), is mixed along the bytes by
+a depthwise causal convolution of width ``k``, Gated DeltaNet's short convolution on its q, k
+and v projections, without the SiLU of its feature map (:class:`_ShortConv`):
+``u_t = y_t + Σ_{j<k} W[:, j] ⊙ y_{t−j}``, a filter of ``k`` taps per channel that starts at
+zero, so the block starts as the block without it. Tap ``j`` reads the input ``j`` positions
+back only when it is of ``t``'s document (:meth:`Reader.conv_reads`); a window's first ``k − 1``
+positions read zeros before the window, or with ``model.reader_carry`` the carried inputs of
+the last ``k − 1`` positions of the windows before (the cache's last entry, ``conv [L, B, k − 1,
+3 w]``, detached; valid where the cache's last ``k − 1`` slots are), so that windows read as one
+pass. The convolution reads its ``k − 1`` positions back on every path (span, short rows,
+causal mask), so a span reader of ``n`` reaches ``L (n + k − 2)`` bytes back. At 0 (the default)
+a block has no such parameter, the cache its three tensors and every path the code it ran, bit
+for bit.
 """
 
 from __future__ import annotations
@@ -264,6 +280,43 @@ def _check_short(short: tuple[Tensor, int], B: int, T: int | None = None) -> Non
         raise ValueError(f"the short span must be an int >= 1, got {n!r}")
 
 
+class _ShortConv(nn.Module):
+    """``model.reader_short_conv = k``: a depthwise causal convolution of width ``k`` along the
+    bytes, with the identity beside it, ``u_t = y_t + Σ_{j<k} W[:, j] ⊙ y_{t−j}`` for every
+    channel of ``y [B, T, channels]``. ``W`` (``weight [channels, k]``, tap ``j`` reading the
+    input ``j`` positions back) starts at zero and is made without a random draw. No bias and no
+    activation."""
+
+    def __init__(self, channels: int, width: int) -> None:
+        super().__init__()
+        self.width = width
+        self.weight = nn.Parameter(torch.zeros(channels, width))
+
+    def forward(self, y: Tensor, tail: Tensor | None, reads: Tensor) -> Tensor:
+        """``u [B, T, channels]`` in ``y``'s dtype, computed in float32 at least. ``tail [B,
+        k − 1, channels]``: the inputs of the ``k − 1`` positions before the window (None:
+        zeros); ``reads [B, T, k − 1]`` (bool, :meth:`Reader.conv_reads`): tap ``j`` of
+        position ``t`` reads its input (column ``j − 1``), zero where it does not."""
+        k = self.width
+        T = int(y.shape[1])
+        wide = y if y.dtype in (torch.float32, torch.float64) else y.float()
+        weight = self.weight.to(wide.dtype)
+        if tail is None:
+            padded = F.pad(wide, (0, 0, k - 1, 0))
+        else:
+            padded = torch.cat([tail.to(wide.dtype), wide], dim=1)
+        mixed = wide * weight[:, 0]
+        for j in range(1, k):
+            tap = padded[:, k - 1 - j : k - 1 - j + T]
+            mixed = mixed + torch.where(reads[..., j - 1 : j], tap, 0.0) * weight[:, j]
+        return (wide + mixed).to(y.dtype)
+
+
+#: ``model.reader_short_conv``: what a block's convolution reads besides its window, ``(tail,
+#: reads)`` (:meth:`_ShortConv.forward`)
+ConvInput = tuple[Tensor | None, Tensor]
+
+
 class _ReaderBlock(nn.Module):
     """One pre-norm block: causal multi-head self-attention with rotary positions and a GELU
     MLP, both residual."""
@@ -272,9 +325,18 @@ class _ReaderBlock(nn.Module):
     #: (:func:`_head_norm`); None in a block without it (no parameter, no state-dict entry)
     q_norm: nn.RMSNorm | None
     k_norm: nn.RMSNorm | None
+    #: ``model.reader_short_conv``: the convolution of the projected queries, keys and values
+    #: (:class:`_ShortConv`); None without it (no parameter, no state-dict entry)
+    short_conv: _ShortConv | None
 
     def __init__(
-        self, width: int, heads: int, *, rotate_in: str = "working", qk_norm: bool = False
+        self,
+        width: int,
+        heads: int,
+        *,
+        rotate_in: str = "working",
+        qk_norm: bool = False,
+        short_conv: int = 0,
     ) -> None:
         super().__init__()
         self.heads = heads
@@ -293,12 +355,24 @@ class _ReaderBlock(nn.Module):
             self.k_norm = nn.RMSNorm(per_head, eps=self.norm_attn.eps)
         else:
             self.q_norm = self.k_norm = None
+        # made last and without a draw, as the norms: the other parameters start as without it
+        self.short_conv = _ShortConv(3 * width, short_conv) if short_conv else None
 
-    def _project(self, x: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+    def _project(
+        self, x: Tensor, conv: ConvInput | None = None, *, y: Tensor | None = None
+    ) -> tuple[Tensor, Tensor, Tensor]:
         """The queries, keys and values ``[B, H, T, w / H]`` of ``x [B, T, w]``, not rotated;
-        with ``model.reader_qk_norm`` the queries and keys normalised per head."""
+        with ``model.reader_qk_norm`` the queries and keys normalised per head. ``conv``
+        (``model.reader_short_conv``): the convolution's ``(tail, reads)``; ``y``: the ``qkv``
+        map's output of ``x`` when the caller has it already."""
         B, T, w = x.shape
-        q, k, v = self.qkv(self.norm_attn(x)).split(w, dim=-1)
+        if y is None:
+            y = self.qkv(self.norm_attn(x))
+        if self.short_conv is not None:
+            if conv is None:
+                raise ValueError("a reader block with model.reader_short_conv needs its conv input")
+            y = self.short_conv(y, *conv)
+        q, k, v = y.split(w, dim=-1)
         q = q.view(B, T, self.heads, -1).transpose(1, 2)  # [B, H, T, w / H]
         k = k.view(B, T, self.heads, -1).transpose(1, 2)
         v = v.view(B, T, self.heads, -1).transpose(1, 2)
@@ -307,13 +381,19 @@ class _ReaderBlock(nn.Module):
         return q, k, v
 
     def forward(
-        self, x: Tensor, mask: Tensor | None, cos: Tensor | None, sin: Tensor | None
+        self,
+        x: Tensor,
+        mask: Tensor | None,
+        cos: Tensor | None,
+        sin: Tensor | None,
+        conv: ConvInput | None = None,
     ) -> Tensor:
         """``cos`` / ``sin [T, half]``: the rotary angles' in the dtype of the parameters, or
         ``None`` for no rotation (``model.reader_position = learned``). ``mask`` None: the
-        causal mask (``model.reader_mask = causal``), SDPA's ``is_causal``."""
+        causal mask (``model.reader_mask = causal``), SDPA's ``is_causal``. ``conv``
+        (``model.reader_short_conv``): the convolution's ``(tail, reads)``."""
         B, T, w = x.shape
-        q, k, v = self._project(x)
+        q, k, v = self._project(x, conv)
         if cos is not None and sin is not None:
             if self.rotate_in == "parameters":  # in the cos / sin's dtype, then cast back
                 working = q.dtype
@@ -340,7 +420,8 @@ class _ReaderBlock(nn.Module):
         values: Tensor,
         word_keys: Tensor | None = None,
         word_values: Tensor | None = None,
-    ) -> tuple[Tensor, Tensor, Tensor]:
+        conv: ConvInput | None = None,
+    ) -> tuple[Tensor, ...]:
         """:meth:`forward` over the carried keys and values as well (``model.reader_carry``,
         :meth:`Reader.read`). ``keys`` / ``values [B, H, C, w / H]``: the un-rotated keys and
         the values of the ``C`` positions before the window; ``cos`` / ``sin [C + T, half]``:
@@ -349,10 +430,15 @@ class _ReaderBlock(nn.Module):
         [B, H, N, w / H]`` (``model.reader_top_words``, the top block, which rotates nothing):
         ``N`` more columns after them, the mask ``[B, 1, T, C + T + N]``. Returns the output
         and the window's un-rotated keys and its values ``[B, H, T, w / H]`` (the next
-        cache's; with ``model.reader_qk_norm`` the keys normalised, as the cached ones are)."""
+        cache's; with ``model.reader_qk_norm`` the keys normalised, as the cached ones are;
+        with ``model.reader_short_conv`` the convolved ones). With ``conv``
+        (``model.reader_short_conv``: the carried inputs ``tail [B, k − 1, 3 w]`` and the
+        taps' reads) a fourth tensor follows: the convolution's inputs of the window, ``y [B,
+        T, 3 w]``, whose last ``k − 1`` positions the next cache keeps."""
         B, T, w = x.shape
         C = keys.shape[2]
-        q, k, v = self._project(x)
+        y = self.qkv(self.norm_attn(x)) if conv is not None else None
+        q, k, v = self._project(x, conv, y=y)
         all_k = torch.cat([keys.to(k.dtype), k], dim=2)  # [B, H, C + T, w / H]
         all_v = torch.cat([values.to(v.dtype), v], dim=2)
         if cos is not None and sin is not None:
@@ -369,6 +455,8 @@ class _ReaderBlock(nn.Module):
         attn = F.scaled_dot_product_attention(q, all_k, all_v, attn_mask=mask)
         x = x + self.proj(attn.transpose(1, 2).reshape(B, T, w))
         out: Tensor = x + self.fc_out(F.gelu(self.fc_in(self.norm_mlp(x))))
+        if y is not None:
+            return out, k, v, y
         return out, k, v
 
 
@@ -435,6 +523,18 @@ class Reader(nn.Module):
                 f"model.reader_qk_norm={qk_norm} names {len(self.qk_norm)} blocks and the reader "
                 f"has {cfg.reader_layers}"
             )
+        #: ``model.reader_short_conv``: the width of every block's convolution (0: none; module
+        #: docstring, "A short causal convolution")
+        self.short_conv: int = cfg.reader_short_conv
+        if self.short_conv < 0 or self.short_conv == 1:
+            raise ValueError(
+                f"model.reader_short_conv={self.short_conv}: 0 (off) or a width of 2 or more"
+            )
+        if self.short_conv and self.carry and self.short_conv - 1 > self.carry:
+            raise ValueError(
+                f"model.reader_short_conv={self.short_conv} reads {self.short_conv - 1} "
+                f"positions back, more than model.reader_carry={self.carry} carries"
+            )
         half = width // heads // 2
         counts = (
             list(self.rotary_pairs)
@@ -455,7 +555,13 @@ class Reader(nn.Module):
             torch.set_rng_state(generator.get_state())
             self.emb = nn.Embedding(cfg.vocab_size, width)
             self.blocks = nn.ModuleList(
-                _ReaderBlock(width, heads, rotate_in=cfg.reader_rotary_dtype, qk_norm=on)
+                _ReaderBlock(
+                    width,
+                    heads,
+                    rotate_in=cfg.reader_rotary_dtype,
+                    qk_norm=on,
+                    short_conv=self.short_conv,
+                )
                 for on in self.qk_norm
             )
             self.norm = nn.LayerNorm(width)
@@ -556,6 +662,31 @@ class Reader(nn.Module):
             rows, n = short
             mask = mask & ((distance < n) | ~rows[:, None, None])
         return mask[:, None]
+
+    def conv_reads(self, reset: Tensor, valid: Tensor | None = None) -> Tensor:
+        """``model.reader_short_conv = k``: bool ``[B, T, k − 1]``, True where tap ``j``
+        (column ``j − 1``) of window position ``t`` reads the input ``j`` positions back: a
+        window position of ``t``'s document, or, with ``valid`` (the carried reader's cache
+        validity ``[B, C]``, ``C ≥ k − 1``; slot ``C − i`` is the position ``−i``), a carried
+        position of the document going on when no reset lies at or before ``t``. Without
+        ``valid`` nothing before the window is read (zero padding). Tensor operations only: no
+        host read, one shape."""
+        k = self.short_conv
+        T = int(reset.shape[1])
+        segment = reset.to(torch.int64).cumsum(dim=1)  # the document index of every position
+        before = F.pad(segment, (k - 1, 0))  # 0 before the window: the document going on
+        same = (
+            torch.stack([before[:, k - 1 - j : k - 1 - j + T] for j in range(1, k)], dim=-1)
+            == segment[:, :, None]
+        )  # [B, T, k − 1]
+        back = torch.arange(T, device=reset.device)[:, None] - torch.arange(
+            1, k, device=reset.device
+        )  # [T, k − 1]: t − j
+        inside = back >= 0
+        if valid is None:
+            return same & inside
+        carried = valid[:, valid.shape[1] - (k - 1) :]  # [B, k − 1]: the positions −(k−1) … −1
+        return same & (inside | carried[:, (back + (k - 1)).clamp(0, k - 2)])
 
     def add_unknown_row(self, generator: torch.Generator) -> nn.Parameter:
         """``train.content_dropout_target = unknown`` (``docs/key_content.md``): register and
@@ -661,9 +792,14 @@ class Reader(nn.Module):
             mask = None
         else:
             mask = _attention_bias(self.attention_mask(reset, short), x)
+        # model.reader_short_conv: the taps' reads, zeros before the window; handed to the
+        # blocks only with the key, so that without it they are called as before
+        conv: dict[str, ConvInput] = {}
+        if self.short_conv:
+            conv["conv"] = (None, self.conv_reads(reset))
         for i, block in enumerate(self.blocks):
             block_cos, block_sin = self._block_rotation(self._block_pairs[i], cos, sin)
-            x = block(x, mask, block_cos, block_sin)
+            x = block(x, mask, block_cos, block_sin, **conv)
         out: Tensor = self.norm(x)
         return out
 
@@ -694,7 +830,14 @@ class Reader(nn.Module):
                 torch.full((B, N), _NO_POSITION, device=device, dtype=torch.int64),
                 torch.zeros(B, device=device, dtype=torch.bool),
             )
+        if self.short_conv:  # the convolutions' inputs of the positions before, last
+            cache += (torch.zeros(self._conv_shape(B), device=device, dtype=weight.dtype),)
         return cache
+
+    def _conv_shape(self, B: int) -> tuple[int, int, int, int]:
+        """``model.reader_short_conv = k`` with the carry: the cache's last tensor, ``[L, B,
+        k − 1, 3 w]``, the ``qkv`` maps' outputs of the last ``k − 1`` positions."""
+        return (len(self.blocks), B, self.short_conv - 1, 3 * self.width)
 
     def _cache_layout(self, B: int) -> list[tuple[tuple[int, ...], str]]:
         """The shape and kind (``float`` | ``bool`` | ``int``) of every tensor of the cache."""
@@ -706,6 +849,8 @@ class Reader(nn.Module):
             words = (B, self.heads, N, d)
             layout += [(words, "float"), (words, "float"), ((B, N), "bool"), ((B, N), "int")]
             layout.append(((B,), "bool"))
+        if self.short_conv:
+            layout.append((self._conv_shape(B), "float"))
         return layout
 
     def check_cache(self, cache: object, B: int) -> Cache:
@@ -861,10 +1006,14 @@ class Reader(nn.Module):
         cos = torch.cat([cos_all[1 : C + 1].flip(0), cos_all[:T]])
         sin = torch.cat([-sin_all[1 : C + 1].flip(0), sin_all[:T]])
         mask = self.carry_mask(reset, valid, short)
+        # model.reader_short_conv: the carried inputs (the cache's last tensor) and the taps'
+        # reads, valid where the cache's last k − 1 slots are
+        tails: Tensor | None = cache[-1] if self.short_conv else None
+        reads = self.conv_reads(reset, valid) if self.short_conv else None
         word_keys = word_values = None
         top_mask = mask
         if N:  # the top block also reads word ends beyond the span: the window's and the slots
-            word_keys, word_values, word_valid, word_pos, last_letter = cache[3:]
+            word_keys, word_values, word_valid, word_pos, last_letter = cache[3:8]
             ends = word_ends(tokens, reset, last_letter)
             window_words, cached_words = self.word_masks(reset, ends, word_valid, word_pos)
             spans = mask[:, 0]
@@ -874,12 +1023,17 @@ class Reader(nn.Module):
         top_mask = _attention_bias(top_mask, x) if N else mask
         kept_keys: list[Tensor] = []
         kept_values: list[Tensor] = []
+        kept_tails: list[Tensor] = []
         top = len(self.blocks) - 1
         for i, module in enumerate(self.blocks):
             block = cast(_ReaderBlock, module)
             block_cos, block_sin = self._block_rotation(self._block_pairs[i], cos, sin)
             words = N > 0 and i == top
-            x, k, v = block.forward_carry(
+            # model.reader_short_conv only: without it the block is called as before
+            conv: dict[str, ConvInput] = {}
+            if tails is not None and reads is not None:
+                conv["conv"] = (tails[i], reads)
+            result = block.forward_carry(
                 x,
                 top_mask if words else mask,
                 block_cos,
@@ -888,9 +1042,13 @@ class Reader(nn.Module):
                 values[i],
                 word_keys if words else None,
                 word_values if words else None,
+                **conv,
             )
+            x, k, v = result[:3]
             kept_keys.append(_keep_tail(keys[i], k, C, dim=2))
             kept_values.append(_keep_tail(values[i], v, C, dim=2))
+            if tails is not None:  # the last k − 1 inputs of the convolution, detached
+                kept_tails.append(_keep_tail(tails[i], result[3], self.short_conv - 1, dim=1))
         segment = reset.to(torch.int64).cumsum(dim=1)
         last = segment[:, -1:]  # the document the stream is in after the window
         still = valid & (last == 0)  # cached positions of a document that goes on
@@ -921,6 +1079,8 @@ class Reader(nn.Module):
                 pos_next,
                 word_bytes(tokens[:, -1]),
             )
+        if kept_tails:  # model.reader_short_conv: last, after the word slots
+            kept += (torch.stack(kept_tails).detach(),)
         return out, kept
 
     def extra_repr(self) -> str:
@@ -939,4 +1099,6 @@ class Reader(nn.Module):
             text += ", mask=causal"
         if any(self.qk_norm):
             text += f", qk_norm={True if all(self.qk_norm) else self.qk_norm}"
+        if self.short_conv:
+            text += f", short_conv={self.short_conv}"
         return text

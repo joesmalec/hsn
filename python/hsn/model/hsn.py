@@ -242,6 +242,7 @@ __all__ = [
     "CONTENT_STATE_KEYS",
     "PARAM_REPORT_ROWS",
     "READER_CACHE_KEYS",
+    "READER_CONV_KEY",
     "HSN",
     "StepMode",
     "StepOutput",
@@ -250,6 +251,7 @@ __all__ = [
     "clone_carry",
     "pack_carry",
     "packed_word_cells",
+    "reader_cache_keys",
     "reader_carried",
     "split_packed_carry",
 ]
@@ -523,6 +525,17 @@ READER_CACHE_KEYS: tuple[str, str, str] = (
     "reader_cache_values",
     "reader_cache_valid",
 )
+#: ``model.reader_short_conv`` with the carried reader on the memory: the key of the cache's
+#: fourth tensor, the convolutions' carried inputs (``[L, B, k − 1, 3 w]``,
+#: :meth:`hsn.model.reader.Reader.read`).
+READER_CONV_KEY = "reader_cache_conv"
+
+
+def reader_cache_keys(cfg: ModelConfig) -> tuple[str, ...]:
+    """The ``info`` keys of the carried reader's cache, in the cache's order:
+    :data:`READER_CACHE_KEYS`, and :data:`READER_CONV_KEY` after them with
+    ``model.reader_short_conv``."""
+    return (*READER_CACHE_KEYS, READER_CONV_KEY) if cfg.reader_short_conv else READER_CACHE_KEYS
 
 
 class WindowCarry(NamedTuple):
@@ -531,7 +544,8 @@ class WindowCarry(NamedTuple):
     A5's ``prev_tokens``. ``address`` is what :func:`address_history` returns without the key
     (the bytes, or with ``model.word_address`` the int64 address carry); ``reader`` is the
     reader's cache after the window (``keys`` / ``values [L, B, H, C, w / H]``, ``valid
-    [B, C]``), detached. :func:`address_history` builds it from the window's ``info`` and
+    [B, C]``; with ``model.reader_short_conv`` also ``conv [L, B, k − 1, 3 w]``), detached.
+    :func:`address_history` builds it from the window's ``info`` and
     :meth:`HSN.forward` takes it as ``prev_tokens``, so a caller that carries the address
     carries the reader's sight with it and :class:`~hsn.model.state.CellGraphState` keeps its
     layout. ``cells`` (``model.word_cells``, ``docs/amendments/word_cells.md``): the keyed word
@@ -566,8 +580,8 @@ def clone_carry(carry: Tensor | WindowCarry | None) -> Tensor | WindowCarry | No
 def pack_carry(carry: Tensor | WindowCarry | None) -> Any:
     """A window's carry for a checkpoint: CPU copies in plain containers (``weights_only``
     loads them). A tensor stays a tensor; a :class:`WindowCarry` is ``{"address": ...,
-    "reader": [keys, values, valid]}``, with ``model.word_cells`` also ``"word_cells": [word,
-    table, key, when]``."""
+    "reader": [keys, values, valid]}`` (``model.reader_short_conv``: ``[keys, values, valid,
+    conv]``), with ``model.word_cells`` also ``"word_cells": [word, table, key, when]``."""
     if carry is None:
         return None
     if isinstance(carry, WindowCarry):
@@ -603,12 +617,15 @@ def split_packed_carry(
             "checkpoint was written without the key"
         )
     reader = packed["reader"]
+    names = ", ".join(key.removeprefix("reader_cache_") for key in reader_cache_keys(cfg))
     if not (
         isinstance(reader, list | tuple)
-        and len(reader) == 3
+        and len(reader) == len(reader_cache_keys(cfg))
         and all(isinstance(t, Tensor) for t in reader)
     ):
-        raise ValueError(f"{where}: the reader's cache must be three tensors (keys, values, valid)")
+        raise ValueError(
+            f"{where}: the reader's cache must be {len(reader_cache_keys(cfg))} tensors ({names})"
+        )
     return packed["address"], list(reader)
 
 
@@ -664,13 +681,13 @@ def address_history(
     everything else, and the cells by default, is carried detached."""
     reader: Cache | None = None
     if reader_carried(cfg):
-        if info is None or any(key not in info for key in READER_CACHE_KEYS):
+        if info is None or any(key not in info for key in reader_cache_keys(cfg)):
             raise ValueError(
                 f"model.reader_carry={cfg.reader_carry} with the memory on: the carry holds the "
                 "reader's cache after the window; pass the info of the window's forward pass "
                 "to address_history"
             )
-        reader = tuple(info[key].detach() for key in READER_CACHE_KEYS)
+        reader = tuple(info[key].detach() for key in reader_cache_keys(cfg))
     cells: WordCellsCarry | None = None
     if cfg.word_cells != "off":
         # model.word_cells: the keyed cells after the window ride with the reader's cache
@@ -2408,7 +2425,7 @@ class HSN(nn.Module):
             info["cell_gates"] = gates
             info["cell_written"] = written
         if pro.reader_cache is not None:  # model.reader_carry on the memory: the next window's
-            info.update(zip(READER_CACHE_KEYS, pro.reader_cache, strict=True))
+            info.update(zip(reader_cache_keys(self.cfg), pro.reader_cache, strict=True))
         return logits, state, info
 
     # -- model.write_events: the loop over events (docs/amendments/write_events.md) --------------
