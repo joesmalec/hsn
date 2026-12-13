@@ -1,8 +1,10 @@
 # A short causal convolution in the reader (HSN-T; opt-in key, 12 Dec 2026)
 
-Status: **built on 12 Dec 2026 as an opt-in key, not yet trained.** Branch
-`claude/reader-short-conv` (on main a16c5c3). The user approved the amendment on 12 Dec 2026. No
-amendment number.
+Status: **built on 12 Dec 2026 as an opt-in key; trained at 10M on two sets (13 Dec 2026); on at
+`k = 4` in the 10M recipe `hsn_t_memory_words_carry_bal_qk_write_d128_10m.yaml` since 13 Dec 2026
+(the user's decision).** Branch `claude/reader-short-conv` (on main a16c5c3, main 73596d8 merged).
+The user approved the amendment on 12 Dec 2026. No amendment number. Results in
+[Results](#results-13-dec-2026).
 
 - `model.reader_short_conv = k` (default `0` = off). `k = 4` is the setting the amendment is
   for (Gated DeltaNet's width).
@@ -111,6 +113,50 @@ statistics steps out):
   the three windows of a step (not measured apart). Two runs of the arm with the key would not
   fit on the 12 GB card at once.
 
+## Results (13 Dec 2026)
+
+The 10M recipe (d 128, reader 320 x 6, three-window steps) with the key at 4 and without it: 27k
+windows (9,000 steps x 3 windows), batch 32 x 256, alone on the RTX 3060, seeds 0 and 1. Dev bits
+per byte / next-byte accuracy % on the whole dev set, two-seed means unless marked. With the key:
+specs `fields_27k_rsc` and `fields_27k_rsc_s1` (`~/hsn-experiments/fm10b`, runs in `fm10b/rsc`,
+tree 36dc483). Without it: specs `fields_27k_scale10_d128` and `fields_27k_scale10_d128_s1`
+(`~/hsn-experiments/kw-runs`). GDN-w 10M: `docs/amendments/word_cells.md`, "The 10M recipe".
+
+| Model | Code native | Chem prose | s/step (run median) |
+|---|---|---|---|
+| 10M recipe + reader conv k 4 | 0.8588 / 82.94 (s0 0.8622 / 82.85, s1 0.8554 / 83.02) | 1.1361 / 76.86 (s0 1.1348 / 76.89, s1 1.1374 / 76.83) | 0.270 / 0.279 |
+| 10M recipe without it (d128, three-window) | 0.8720 / 82.69 | 1.1512 / 76.56 | 0.245 / 0.254 |
+| GDN-w 10M | 0.8656 / 82.50 | 1.1508 / 76.31 | (115 ms a window; the recipe with the conv 90-93) |
+
+The step times are code native / chem prose; the recipe's step is three windows.
+
+Byte classes on the first 6M dev bytes, two-seed means, bits per byte: without the key → with it,
+GDN-w 10M in brackets.
+
+| Class | Code native | Chem prose |
+|---|---|---|
+| First mentions | 1.142 → 1.125 (1.097) | 1.047 → 1.031 (0.960) |
+| Repeats under 256 back | 0.123 → 0.117 (0.209) | 0.231 → 0.215 (0.440) |
+| Rare repeats 256-1,023 | 0.866 → 0.852 (0.686) | 1.151 → 1.148 (1.543) |
+| Rare repeats 1,024+ | 1.037 → 1.022 (1.265) | 1.368 → 1.368 (1.891) |
+
+What it means:
+
+- The key helps. It is better in all four seed pairs (each seed with each seed) on both sets, in
+  bits and in accuracy, and no class gets worse (rare repeats 1,024+ on chem prose stay level).
+- With it the recipe has fewer bits than GDN-w on both sets (by 0.007 and 0.015), and fewer in
+  each same-seed pair (seed 0 with seed 0, seed 1 with seed 1: 4 of 4 over the two sets). Across
+  seeds, GDN-w's seed 1 on code native (0.8586) is still ahead of the recipe's seed 0 (0.8622).
+- On first mentions it closes 0.017 bits of the gap to GDN-w on code native and 0.016 on chem
+  prose; 0.028 and 0.071 remain. The rest is likely GDN-w's delta-rule state; these runs do not
+  separate it.
+- It costs about 10 % a step (0.270 against 0.245 s on code native, 0.279 against 0.254 on chem
+  prose) and 23,040 parameters.
+- It was tested only at 10M, on code native and chem prose. It was not tried at 3.4M, and the
+  3.4M recipe `hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml` is unchanged.
+
+Diagnosis memo: `~/hsn-handoff/FIRST-MENTIONS-10M-2026-12-09.md`.
+
 ## Tests
 
 `tests/test_reader_short_conv.py`:
@@ -131,12 +177,24 @@ statistics steps out):
   gradients within main's own run-to-run spread, since the memory-efficient attention's
   backward adds with atomics); the recipe's CUDA path with the key (no recompile of the
   reader); the CUDA-graph windows of the memory-off and the word-event recipes.
-- CPU suite: 3,334 passed.
+- CPU suite: 3,334 passed on the branch; 3,342 passed (621 skipped) after merging main 73596d8
+  and adding the key to the 10M recipe.
+- After the merge, on the RTX 3060: this file, the 10M recipe's test,
+  `tests/test_kernel_width.py` and `tests/test_word_cells.py`, 224 passed, none skipped (50 of
+  them need the card).
 
-## Run spec
+`tests/test_hsn_t_memory_words_carry_bal_qk_write_d128_10m_recipe.py` pins the 10M recipe with the
+key: the reader-shift recipe plus seven keys, 9,794,235 parameters, the four arm ids of the runs
+with the key, and the four earlier ids with `model.reader_short_conv=0`.
 
-`~/hsn-experiments/fm10b/specs/fields_27k_rsc.yaml` (written, not queued): the d128L6 arms of
-`kw-runs/specs/fields_27k_scale10_d128.yaml` (code native and chem prose, seed 0) with
-`model.reader_short_conv=4`. Arm ids `7f4944a07ff5b30a` (code native) and `e3f61b41e19eee32`
-(chem prose). Controls: the same arms without the key, `a4ab3f88a732961a` and
-`e42e7e143fb30e4e` (seed 0), and their seed-1 runs.
+## Run specs
+
+`~/hsn-experiments/fm10b/specs/fields_27k_rsc.yaml` and `fields_27k_rsc_s1.yaml` (run 12-13 Dec
+2026 on a tree at 36dc483): the d128L6 arms of `kw-runs/specs/fields_27k_scale10_d128.yaml` (code
+native and chem prose) with `model.reader_short_conv=4`, seeds 0 and 1. Arm ids: code native
+`7f4944a07ff5b30a` and `0343fd5b2d5ab2d2`, chem prose `e3f61b41e19eee32` and `5abc86609a257d87`.
+The 10M recipe now expands to exactly these
+(`tests/test_hsn_t_memory_words_carry_bal_qk_write_d128_10m_recipe.py`). Controls: the same arms
+without the key, code native `a4ab3f88a732961a` and `45f0afeb3b318204`, chem prose
+`e42e7e143fb30e4e` and `a20166e7608b99bb`; the recipe gives them with
+`model.reader_short_conv=0`.

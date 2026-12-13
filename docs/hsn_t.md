@@ -33,7 +33,7 @@ adopted; first runs in progress.**
   (`docs/amendments/reader_short_conv.md`): every reader block mixes its queries, keys and values
   along the bytes with a short depthwise causal convolution (Gated DeltaNet's, without its SiLU),
   which starts as the identity. At its default `0` the reader is unchanged, bit for bit, and the
-  key is left out of the hash.
+  key is left out of the hash. The 10M recipe has it at 4 since 13 Dec 2026.
 - One more opt-in key of 22 Nov 2026, `model.word_cells` (`docs/amendments/word_cells.md`;
   stage 1 of the memory redesign, the by-rule table control): keyed cells beside the routed
   ones, written at word ends under the word's first one to three bytes and read at every byte
@@ -413,24 +413,31 @@ mentions on every set, Transformer-XL on six and the bar on four; Gated DeltaNet
 bits on code prose and chem native; a step is about 13 % slower than the recipe's with the
 compiled reader, and the cells have two units to choose from. One seed on five sets. Evidence in
 its header and in the amendment, "The reader-shift recipe (28 Nov 2026)".
-`hsn_t_memory_words_carry_bal_qk_write_d128_10m.yaml` (the user's decision of 12 Dec 2026) is
-that recipe at about 10M parameters: the memory core at `model.d=128` (`model.context_dim` stays
-64; the fused event block takes it since PR #120, `docs/kernel_width.md`), a reader 320 wide with
-six blocks (the top block alone unrotated and normalised) and `train.lr=6.25e-4`, 9,771,195
-parameters. It keeps three-window steps. At 27k windows, two seeds, the whole dev set, bits per
+`hsn_t_memory_words_carry_bal_qk_write_d128_10m.yaml` (the user's decisions of 12 and 13 Dec 2026)
+is that recipe at about 10M parameters: the memory core at `model.d=128` (`model.context_dim`
+stays 64; the fused event block takes it since PR #120, `docs/kernel_width.md`), a reader 320 wide
+with six blocks (the top block alone unrotated and normalised), the reader's short causal
+convolution of width 4 (`model.reader_short_conv=4`, `docs/amendments/reader_short_conv.md`, added
+in place on 13 Dec 2026) and `train.lr=6.25e-4`, 9,794,235 parameters (9,771,195 without the
+convolution). It keeps three-window steps. At 27k windows, two seeds, the whole dev set, bits per
 byte / next-byte accuracy %:
 
 | Model | Code native | Chem prose |
 |---|---|---|
-| This recipe (d 128, reader 320 x 6) | 0.8720 / 82.69 | 1.1512 / 76.56 |
+| This recipe (d 128, reader 320 x 6, convolution 4) | 0.8588 / 82.94 | 1.1361 / 76.86 |
+| The same without the convolution | 0.8720 / 82.69 | 1.1512 / 76.56 |
 | d 64 10M recipe (reader 320 x 7) | 0.8801 / 82.59 | 1.1581 / 76.44 |
 | Gated DeltaNet widened to 10M | 0.8656 / 82.50 | 1.1508 / 76.31 |
 
-A step of three windows takes 0.245 s on code native and 0.254 s on chem prose, alone on the RTX
-3060. Two-window steps score 0.8700 / 82.74 and 1.1468 / 76.67 over two seeds; they gain first
-mentions by 0.009 bits but lose 0.03 to 0.11 bits on rare repeats 256+ bytes back, so three
-windows are kept (the user, 12 Dec 2026). Only code native and chem prose were run at this size.
-Evidence in its header and in the amendment, "The 10M recipe (12 Dec 2026)".
+A step of three windows takes 0.270 s on code native and 0.279 s on chem prose, alone on the RTX
+3060, about 10 % more than without the convolution (0.245 and 0.254). The convolution is better
+in every seed pair on both sets and no byte class gets worse; Gated DeltaNet is still ahead on
+first mentions. Two-window steps (without the convolution) score 0.8700 / 82.74 and 1.1468 / 76.67
+over two seeds; they gain first mentions by 0.009 bits but lose 0.03 to 0.11 bits on rare repeats
+256+ bytes back, so three windows are kept (the user, 12 Dec 2026). Only code native and chem
+prose were run at this size, and the convolution was not tried at 3.4M (the reader-shift recipe
+is unchanged). Evidence in its header and in the amendments, "The 10M recipe (12 Dec 2026)"
+(`docs/amendments/word_cells.md`) and "Results" (`docs/amendments/reader_short_conv.md`).
 
 ## Reach dropout (`train.reach_dropout`)
 
