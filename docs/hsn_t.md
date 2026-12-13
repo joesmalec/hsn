@@ -413,6 +413,24 @@ mentions on every set, Transformer-XL on six and the bar on four; Gated DeltaNet
 bits on code prose and chem native; a step is about 13 % slower than the recipe's with the
 compiled reader, and the cells have two units to choose from. One seed on five sets. Evidence in
 its header and in the amendment, "The reader-shift recipe (28 Nov 2026)".
+`hsn_t_memory_words_carry_bal_qk_write_d128_10m.yaml` (the user's decision of 12 Dec 2026) is
+that recipe at about 10M parameters: the memory core at `model.d=128` (`model.context_dim` stays
+64; the fused event block takes it since PR #120, `docs/kernel_width.md`), a reader 320 wide with
+six blocks (the top block alone unrotated and normalised) and `train.lr=6.25e-4`, 9,771,195
+parameters. It keeps three-window steps. At 27k windows, two seeds, the whole dev set, bits per
+byte / next-byte accuracy %:
+
+| Model | Code native | Chem prose |
+|---|---|---|
+| This recipe (d 128, reader 320 x 6) | 0.8720 / 82.69 | 1.1512 / 76.56 |
+| d 64 10M recipe (reader 320 x 7) | 0.8801 / 82.59 | 1.1581 / 76.44 |
+| Gated DeltaNet widened to 10M | 0.8656 / 82.50 | 1.1508 / 76.31 |
+
+A step of three windows takes 0.245 s on code native and 0.254 s on chem prose, alone on the RTX
+3060. Two-window steps score 0.8700 / 82.74 and 1.1468 / 76.67 over two seeds; they gain first
+mentions by 0.009 bits but lose 0.03 to 0.11 bits on rare repeats 256+ bytes back, so three
+windows are kept (the user, 12 Dec 2026). Only code native and chem prose were run at this size.
+Evidence in its header and in the amendment, "The 10M recipe (12 Dec 2026)".
 
 ## Reach dropout (`train.reach_dropout`)
 

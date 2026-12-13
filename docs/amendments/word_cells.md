@@ -8,7 +8,10 @@ passes the 27k bar on both sets and ties the table.** Since 26 Nov 2026 it is a 
 `hsn_t_memory_words_carry_bal_qk_write.yaml` ([The recipe](#the-recipe-26-nov-2026)), and since
 28 Nov 2026 also with a reader of seven blocks and a bank of two units,
 `hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml`
-([The reader-shift recipe](#the-reader-shift-recipe-28-nov-2026)). Stage 2 is described in
+([The reader-shift recipe](#the-reader-shift-recipe-28-nov-2026)), and since 12 Dec 2026 at about
+10M parameters with the memory core at `d = 128`,
+`hsn_t_memory_words_carry_bal_qk_write_d128_10m.yaml`
+([The 10M recipe](#the-10m-recipe-12-dec-2026)). Stage 2 is described in
 ["Stage 2"](#stage-2-the-hsns-write-and-candidate-2) at the end; the sections before it are
 stage 1's, as written. Branch `claude/word-cells` (on main 30bb802). The design is
 `~/hsn-handoff/MEMORY-REDESIGN-2026-11-22.md` (candidate 1), which answers the diagnosis of
@@ -826,3 +829,43 @@ the reader shift's seed 1 and the 6-block reader in `first-mention` (tree 115cba
 in `overnight/overnight.log`: tags `fair1` to `fair15` and `fbs1` to `fbs32` (`fair9`, `fair10`,
 `fbs7` and `fbs8` are the step-width runs of `docs/first_mention.md`), the 6-block reader `ffm16`
 to `ffm22`.
+
+## The 10M recipe (12 Dec 2026)
+
+`configs/experiments/hsn_t_memory_words_carry_bal_qk_write_d128_10m.yaml` (the user's decision of
+12 Dec 2026) is the reader-shift recipe at about 10M parameters, with three-window steps kept. Six
+keys change: `model.d=128` (the memory core twice as wide; `model.context_dim` stays 64; the fused
+event block takes it since PR #120, `docs/kernel_width.md`), `model.reader_width=320`,
+`model.reader_layers=6`, `model.reader_rotary_pairs=[40,40,40,40,40,0]`,
+`model.reader_qk_norm=[false,false,false,false,false,true]` and `train.lr=6.25e-4`. 9,771,195
+trainable parameters. The CUDA arm's lines are the reader-shift recipe's; `model.word_contexts`
+stays a data line of each set.
+`tests/test_hsn_t_memory_words_carry_bal_qk_write_d128_10m_recipe.py` pins the file to that recipe
+and to the four measured arms: code native `a4ab3f88a732961a` and `45f0afeb3b318204`, chem prose
+`e42e7e143fb30e4e` and `a20166e7608b99bb` (seeds 0 and 1, all with the compiled reader).
+
+27k windows (9,000 steps x 3 windows for the HSN-T arms, 27,000 x 1 for GDN-w), batch 32 x 256,
+alone on the local RTX 3060; dev bits per byte / next-byte accuracy % on the whole dev set, the
+mean of seeds 0 and 1. This recipe: specs `fields_27k_scale10_d128` and
+`fields_27k_scale10_d128_s1` (arms `*d128L6*`, tree 66b783d), in `~/hsn-experiments/kw-runs`.
+The d 64 10M recipe is the reader-shift recipe with its reader 320 x 7 at lr 6.25e-4 (10,015,227
+parameters; `~/hsn-experiments/first-mention`, specs `fields_27k_scale10` and
+`fields_27k_scale10_s1`). GDN-w 10M is Gated DeltaNet at d 392, 4 blocks, lr 1e-3 (9,960,976
+parameters; `~/hsn-experiments/fair-baselines`, specs `fields_27k_scale10_gdnw` and
+`fields_27k_scale10_gdnw_b`).
+
+| Set | This recipe (d 128, reader 320 x 6) | d 64 10M recipe (reader 320 x 7) | GDN-w 10M |
+|---|---|---|---|
+| code native | 0.8720 / 82.69 | 0.8801 / 82.59 | 0.8656 / 82.50 |
+| chem prose | 1.1512 / 76.56 | 1.1581 / 76.44 | 1.1508 / 76.31 |
+
+- Better than the d 64 10M recipe on both sets in both measures. Against GDN-w 10M it has the
+  better accuracy on both sets; GDN-w is better in bits on code native (by 0.006) and ties on
+  chem prose (0.0004).
+- A step of three windows takes 0.245 s on code native and 0.254 s on chem prose, alone on the RTX
+  3060 (run medians; the d 64 10M recipe 0.242 and 0.248).
+- Two-window steps (`train.tbptt_windows=2`, `train.grad_accum=2`, 13,500 steps) score 0.8700 /
+  82.74 and 1.1468 / 76.67 over two seeds. They gain first mentions by 0.009 bits but lose 0.03
+  to 0.11 bits on rare repeats 256+ bytes back, so three windows are kept (the user, 12 Dec 2026).
+- Open: only code native and chem prose were run at this size. GDN-w is still ahead on first
+  mentions.
