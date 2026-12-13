@@ -70,23 +70,31 @@ __device__ __forceinline__ float ev_activation(float x, int code) {
  *         its second layer), 21 h_op [B,N,d] f32 (out: the state slot t reads with the values
  *         the products read, rounded to bf16 with `half`; the operand of the state's product)
  *   i:  0 B, 1 E, 2 N, 3 M, 4 K, 5 d, 6 Hf, 7 t, 8 flags (1 start slot t, 2 finish slot t - 1,
- *       4 half, 64 the second product added b2), 9 front activation.
+ *       4 half, 64 the second product added b2, 128 direct: the row's state is not staged),
+ *       9 front activation.
  *   f:  0 cand_eps.
  * Shared (words): N (d + 1) + d + N + 3 K + K + 3 K d + threads / 32.
+ * `direct` (docs/kernel_width.md) is the layout of a wide state: the row's state [N, d + 1] is
+ * the kernel's largest buffer (32 KiB of 51 at N 64, K 12, d 128) and with it the kernel passes
+ * 48 KiB at d 120 on that shape. Direct, the state stays on the tape: a thread reads its
+ * elements of record t - 1 where it writes record t, takes a written cell's from the slot's
+ * buffer, and reads record t back for the state's operand. The same values in the same
+ * places, without the staged copy: d + N + 3 K + K + 3 K d + threads / 32 words. The launcher
+ * sets it only for a shape whose staged layout does not fit (hsn.kernels.event.finish_staged).
  */
 extern "C" __global__ void hsn_ev_finish(HsnWinArgs a) {
     extern __shared__ float shared[];
     const int B = a.i[0], E = a.i[1], N = a.i[2], M = a.i[3], K = a.i[4], d = a.i[5];
     const int Hf = a.i[6], t = a.i[7], flags = a.i[8], act_front = a.i[9];
     const bool start = (flags & 1) != 0, finish = (flags & 2) != 0, half = (flags & 4) != 0;
-    const bool bias2_done = (flags & 64) != 0;
+    const bool bias2_done = (flags & 64) != 0, direct = (flags & 128) != 0;
     const float cand_eps = a.f[0];
     const int row = blockIdx.x, tid = threadIdx.x, nt = blockDim.x;
     const int d_shift = log2_or_minus1(d);
     const int hw = d + 1;  // the stride of the staged state's rows
-    float* h_s = shared;                         // [N, d + 1] the row's state
-    float* q_s = h_s + N * hw;                   // [d]
-    float* marks = q_s + d;                      // [N] the written cells
+    float* h_s = shared;                         // [N, d + 1] the row's state (none with direct)
+    float* q_s = h_s + (direct ? 0 : N * hw);    // [d]
+    float* marks = q_s + d;                      // [N] the written cells: the slot's index + 1
     int* out_cell = reinterpret_cast<int*>(marks + N);    // [K]
     int* out_unit = out_cell + K;                // [K]
     int* out_flag = out_unit + K;                // [K]
@@ -123,9 +131,11 @@ extern "C" __global__ void hsn_ev_finish(HsnWinArgs a) {
         }
         for (int i = tid; i < N; i += nt) marks[i] = 0.0f;
         // the row's state before the slot: read once, into shared memory
-        for (int e = tid; e < N * d; e += nt) {
-            const int i = quot(e, d, d_shift);
-            h_s[i * hw + (e - i * d)] = h_in[e];
+        if (!direct) {
+            for (int e = tid; e < N * d; e += nt) {
+                const int i = quot(e, d, d_shift);
+                h_s[i * hw + (e - i * d)] = h_in[e];
+            }
         }
         __syncthreads();
         // y: the chosen unit's block of the second product; the gate and the old state with it
@@ -156,7 +166,7 @@ extern "C" __global__ void hsn_ev_finish(HsnWinArgs a) {
             if (tid < K * lanes && (tid & (lanes - 1)) == 0)
                 k_a[tid / lanes] = rsqrtf(sum / static_cast<float>(d) + cand_eps);
             for (int k = tid; k < K; k += nt)
-                if (out_flag[k]) marks[out_cell[k]] = 1.0f;
+                if (out_flag[k]) marks[out_cell[k]] = static_cast<float>(k + 1);
         }
         __syncthreads();
         for (int e = tid; e < K * d; e += nt) {
@@ -167,7 +177,8 @@ extern "C" __global__ void hsn_ev_finish(HsnWinArgs a) {
             const float hn = out_flag[k] ? (1.0f - bv) * ho + bv * cv : ho;
             slot_b[e] = hn;       // the slot's state after the update
             slot_c[e] = hn - ho;  // what it adds to the summary
-            if (out_flag[k]) h_s[out_cell[k] * hw + x] = hn;  // distinct cells: one writer each
+            // (distinct cells: one writer each; direct, the state's loop below takes slot_b)
+            if (out_flag[k] && !direct) h_s[out_cell[k] * hw + x] = hn;
         }
         __syncthreads();
         int n_valid = 0;
@@ -187,12 +198,33 @@ extern "C" __global__ void hsn_ev_finish(HsnWinArgs a) {
         }
         // the state after the slot, and max |h| of the row (NaN if any entry is NaN)
         float mx = 0.0f;
-        for (int e = tid; e < N * d; e += nt) {
-            const int i = quot(e, d, d_shift);
-            const float hv = h_s[i * hw + (e - i * d)];
-            h_out[e] = hv;
-            const float v = fabsf(hv);
-            mx = (v > mx || v != v) ? v : mx;
+        if (direct) {  // a written cell's state is its slot's, the others' the record's before
+            for (int e0 = tid; e0 < N * d; e0 += HSN_BACK_BATCH * nt) {
+                float before[HSN_BACK_BATCH];
+                for (int i = 0; i < HSN_BACK_BATCH; ++i) {  // the batch's reads
+                    const int e = e0 + i * nt;
+                    if (e >= N * d) break;
+                    before[i] = h_in[e];
+                }
+                for (int i = 0; i < HSN_BACK_BATCH; ++i) {
+                    const int e = e0 + i * nt;
+                    if (e >= N * d) break;
+                    const int cell = quot(e, d, d_shift);
+                    const int k1 = static_cast<int>(marks[cell]);
+                    const float hv = k1 > 0 ? slot_b[(k1 - 1) * d + (e - cell * d)] : before[i];
+                    h_out[e] = hv;
+                    const float v = fabsf(hv);
+                    mx = (v > mx || v != v) ? v : mx;
+                }
+            }
+        } else {
+            for (int e = tid; e < N * d; e += nt) {
+                const int i = quot(e, d, d_shift);
+                const float hv = h_s[i * hw + (e - i * d)];
+                h_out[e] = hv;
+                const float v = fabsf(hv);
+                mx = (v > mx || v != v) ? v : mx;
+            }
         }
         for (int w = 16; w > 0; w >>= 1) {
             const float o = __shfl_xor_sync(0xffffffff, mx, w);
@@ -225,12 +257,12 @@ extern "C" __global__ void hsn_ev_finish(HsnWinArgs a) {
             fout(a, 21)[op_row + e] = 0.0f;
         }
         for (int i = tid; i < N; i += nt) age[i] = 0;
-    } else if (finish) {  // the finish above left the state after slot t - 1 in shared memory
+    } else if (finish && !direct) {  // the finish above left the state after slot t - 1 staged
         for (int e = tid; e < N * d; e += nt) {
             const int i = quot(e, d, d_shift);
             fout(a, 21)[op_row + e] = ev_round(h_s[i * hw + (e - i * d)], half);
         }
-    } else {
+    } else {  // (direct after a finish: record t is what this thread wrote above)
         for (int e = tid; e < N * d; e += nt) fout(a, 21)[op_row + e] = ev_round(h[e], half);
     }
     for (int x = tid; x < d; x += nt) {
