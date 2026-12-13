@@ -157,6 +157,7 @@ def test_p1_16_rollback_keys_defaults_off() -> None:
         "model.word_cells_gate_bias",  # stage 2: where the keyed gate's bias starts
         "model.word_cells_kappa",  # the address prior of model.word_cells=address (stage 2)
         "hardware.reader_compile",  # the carried reader compiled (opt-in, 25 Nov 2026)
+        "model.reader_short_conv",  # the reader's short convolution (opt-in, 12 Dec 2026)
     )
     # evaluation-only sections are never hashed, whatever they hold (eval.*, 18 Nov 2026)
     assert HASH_EXCLUDED == ("eval",)

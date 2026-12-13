@@ -1,8 +1,9 @@
 # hsn_t_memory_words_carry_bal_qk_write_d128_10m: the reader-shift recipe at about 10M parameters, with the memory
-# core twice as wide (model.d 128) and three-window steps (the user's decision of 12 Dec 2026).
+# core twice as wide (model.d 128), three-window steps (the user's decision of 12 Dec 2026) and the reader's short
+# causal convolution of width 4 (added in place by the user's decision of 13 Dec 2026).
 #
 # hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml is unchanged (past runs and specs use it). The configuration has no
-# parent key, so this file is hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml with six keys changed, written out:
+# parent key, so this file is hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml with seven keys changed, written out:
 #   model.d 128: the memory core twice as wide (cells, units, keyed word cells, decoder input). The fused word-event
 #   block takes it since PR #120 (docs/kernel_width.md). model.context_dim stays 64 (Appendix A.1 has it equal to d;
 #   the measured runs left it at 64). hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml: 64.
@@ -10,21 +11,27 @@
 #   model.reader_qk_norm [false, false, false, false, false, true]: a reader 320 wide (4 heads of 80) with six blocks,
 #   in the parent's pattern: only the top block unrotated, only it normalised per head.
 #   hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml: 160, 7, [20, 20, 20, 20, 20, 20, 0], [false x 6, true].
+#   model.reader_short_conv 4: every reader block mixes its queries, keys and values along the bytes with a depthwise
+#   causal convolution of width 4 (Gated DeltaNet's, without its SiLU), which starts as the identity; each block's
+#   last 3 inputs ride in the reader's cache (docs/amendments/reader_short_conv.md).
+#   hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml: 0 (off).
 #   train.lr 6.25e-4: the best of 3.125e-4, 6.25e-4 and 1.25e-3 for the 10M reader at d 64 (spec fields_27k_scale10,
 #   mean dev bits over code native and chem prose, seed 0); the d 128 runs took it.
 #   hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml: 1.25e-3.
 # Everything else is the parent's: the bank of two units, 64 cells, the graph, eps, the gate, the router's K = 12
 # and q, hidden 512, the keyed word cells and their HSN write, the carry, the word events, the balance loss and
 # three windows a gradient segment (train.tbptt_windows 3, train.grad_accum 3, 9,000 steps).
-# It resolves to hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml with those six overrides exactly
+# It resolves to hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml with those seven overrides exactly
 # (tests/test_hsn_t_memory_words_carry_bal_qk_write_d128_10m_recipe.py). With a set's data lines and the CUDA arm's
-# lines below, a spec on it expands to the arm ids of the measured runs (specs fields_27k_scale10_d128 and
-# fields_27k_scale10_d128_s1, which set every key as an arm override on hsn_t_memory_words_carry_bal_qk.yaml):
-# code native a4ab3f88a732961a (seed 0) and 45f0afeb3b318204 (seed 1), chem prose e42e7e143fb30e4e (seed 0) and
-# a20166e7608b99bb (seed 1).
-# 9,771,195 trainable parameters (the measured runs' param_count), against the parent's 3,344,267: the reader
-# 2,206,320 -> 7,480,480, the memory core 1,063,899 -> 2,007,707 and the keyed word cells 73,792 -> 282,752. Gated
-# DeltaNet widened to 10M has 9,960,976.
+# lines below, a spec on it expands to the arm ids of the measured runs (specs fields_27k_rsc and fields_27k_rsc_s1
+# in ~/hsn-experiments/fm10b, which set every key as an arm override on hsn_t_memory_words_carry_bal_qk.yaml):
+# code native 7f4944a07ff5b30a (seed 0) and 0343fd5b2d5ab2d2 (seed 1), chem prose e3f61b41e19eee32 (seed 0) and
+# 5abc86609a257d87 (seed 1). With model.reader_short_conv=0 added it expands to the arms of this file before the
+# convolution (12 Dec 2026; specs fields_27k_scale10_d128 and fields_27k_scale10_d128_s1): code native
+# a4ab3f88a732961a and 45f0afeb3b318204, chem prose e42e7e143fb30e4e and a20166e7608b99bb.
+# 9,794,235 trainable parameters (the measured runs' param_count; 9,771,195 without the convolution, which adds
+# 3 x 320 x 4 a block, 23,040), against the parent's 3,344,267: the reader 2,206,320 -> 7,503,520, the memory core
+# 1,063,899 -> 2,007,707 and the keyed word cells 73,792 -> 282,752. Gated DeltaNet widened to 10M has 9,960,976.
 #
 # The CUDA arm's lines are the parent's. Hardware keys stay arm lines: a `hardware` block in this file would replace
 # the whole profile, and the CPU profile of this file refuses the fused block and the reader compile.
@@ -32,39 +39,46 @@
 #     reduce-overhead, train.tbptt_windows=3 is refused at load);
 #   hardware.graph_alias_index=true, hardware.message_gradients=state, hardware.round_products=merged,
 #     hardware.event_kernel=fused (model.d up to 256 since PR #120), hardware.reader_compile=default: as the parent.
-#     All four measured runs ran with the compiled reader.
+#     All eight measured runs (four with the convolution, four without) ran with the compiled reader.
 # The run's tree must build the window kernels with scripts/build_window_kernels.py (--arch 86 for the RTX 3060: the
 # fatbin holds kernels/cuda/hsn_event.cu); without them the trainer raises at construction.
 # model.word_contexts is per data set, a data line of the spec: code native [0,6,15], bio prose [0,6,10], code prose
 # [0,6,11], chem prose [0,6,10], phys prose [0,6,10], phys native [0,6,14], chem native [0,6,13].
 #
-# Evidence (27k-window field runs of 6-9 Dec 2026: the local RTX 3060 alone, batch 32 x 256, seeds 0 and 1, 27,000
+# Evidence (27k-window field runs of 6-13 Dec 2026: the local RTX 3060 alone, batch 32 x 256, seeds 0 and 1, 27,000
 # windows; dev bits per byte / next-byte accuracy % on the whole dev set at the last step, the mean of the two seeds).
-# This file: specs fields_27k_scale10_d128 and fields_27k_scale10_d128_s1 (arms *d128L6*), tree 66b783d (PR #120's
-# branch; its code is main a16c5c3's), runs in ~/hsn-experiments/kw-runs. The d64 10M recipe is the parent with its
-# reader 320 x 7 (rotary pairs [40 x 6, 0]) at d 64 and lr 6.25e-4, 10,015,227 parameters (specs fields_27k_scale10
-# and fields_27k_scale10_s1, ~/hsn-experiments/first-mention). GDN-w 10M is Gated DeltaNet widened to d 392, 4
-# blocks, 7 heads of 42, lr 1e-3, 27,000 steps of one window (specs fields_27k_scale10_gdnw and
-# fields_27k_scale10_gdnw_b, ~/hsn-experiments/fair-baselines).
+# This file: specs fields_27k_rsc and fields_27k_rsc_s1 (~/hsn-experiments/fm10b, runs in fm10b/rsc), tree 36dc483
+# (branch claude/reader-short-conv). Without the convolution: specs fields_27k_scale10_d128 and
+# fields_27k_scale10_d128_s1 (arms *d128L6*), tree 66b783d (PR #120's branch; its code is main a16c5c3's), runs in
+# ~/hsn-experiments/kw-runs. The d64 10M recipe is the parent with its reader 320 x 7 (rotary pairs [40 x 6, 0]) at
+# d 64 and lr 6.25e-4, 10,015,227 parameters (specs fields_27k_scale10 and fields_27k_scale10_s1,
+# ~/hsn-experiments/first-mention). GDN-w 10M is Gated DeltaNet widened to d 392, 4 blocks, 7 heads of 42, lr 1e-3,
+# 27,000 steps of one window (specs fields_27k_scale10_gdnw and fields_27k_scale10_gdnw_b,
+# ~/hsn-experiments/fair-baselines).
 #
-#   | Set         | This file      | d64 10M recipe | GDN-w 10M      |
-#   |-------------|----------------|----------------|----------------|
-#   | Code native | 0.8720 / 82.69 | 0.8801 / 82.59 | 0.8656 / 82.50 |
-#   | Chem prose  | 1.1512 / 76.56 | 1.1581 / 76.44 | 1.1508 / 76.31 |
+#   | Set         | This file      | Without conv   | d64 10M recipe | GDN-w 10M      |
+#   |-------------|----------------|----------------|----------------|----------------|
+#   | Code native | 0.8588 / 82.94 | 0.8720 / 82.69 | 0.8801 / 82.59 | 0.8656 / 82.50 |
+#   | Chem prose  | 1.1361 / 76.86 | 1.1512 / 76.56 | 1.1581 / 76.44 | 1.1508 / 76.31 |
 #
-#   Seeds: code native 0.8733 / 82.66 (seed 0) and 0.8706 / 82.72 (seed 1); chem prose 1.1465 / 76.64 and
-#     1.1558 / 76.47.
-#   Against the d64 10M recipe: better on both sets in both measures (0.008 and 0.007 bits, 0.10 and 0.12 points).
-#   Against GDN-w 10M: better accuracy on both sets; GDN-w is better in bits on code native (by 0.006) and ties on
-#     chem prose (0.0004).
-#   s a step of three windows alone (run medians, both seeds): 0.245 on code native and 0.254 on chem prose (82 and
-#     85 ms a window). The d64 10M recipe 0.242 and 0.248; GDN-w 10M 0.115 s a step of one window (115 ms).
-#   Two-window steps (train.tbptt_windows=2, train.grad_accum=2, 13,500 steps; specs fields_27k_fm10_seg2 and
-#     fields_27k_fm10_seg2_s1) score 0.8700 / 82.74 and 1.1468 / 76.67 over two seeds: they gain first mentions by
-#     0.009 bits but lose 0.03 to 0.11 bits on rare repeats 256+ bytes back, so three windows are kept (the user,
-#     12 Dec 2026).
-# Open: two sets only at 10M (code native and chem prose); the other five field sets are untested at this size.
-#   GDN-w is still ahead on first mentions (~/hsn-handoff/FIRST-MENTIONS-10M-2026-12-09.md).
+#   Seeds: code native 0.8622 / 82.85 (seed 0) and 0.8554 / 83.02 (seed 1); chem prose 1.1348 / 76.89 and
+#     1.1374 / 76.83. Without the convolution: code native 0.8733 / 82.66 and 0.8706 / 82.72; chem prose
+#     1.1465 / 76.64 and 1.1558 / 76.47.
+#   Against the file without the convolution: better in both measures in every seed pair on both sets (by 0.013 and
+#     0.015 bits, 0.25 and 0.30 points). Over the first 6M dev bytes no byte class gets worse; first mentions gain
+#     0.017 and 0.016 bits (docs/amendments/reader_short_conv.md, "Results").
+#   Against GDN-w 10M: better on both sets in both measures (0.007 and 0.015 bits, 0.44 and 0.55 points), and in bits
+#     in each same-seed pair; across seeds GDN-w's seed 1 on code native (0.8586) is ahead of this file's seed 0.
+#   s a step of three windows alone (run medians, both seeds): 0.270 on code native and 0.279 on chem prose (90 and
+#     93 ms a window), about 10 % more than without the convolution (0.245 and 0.254). The d64 10M recipe 0.242 and
+#     0.248; GDN-w 10M 0.115 s a step of one window (115 ms).
+#   Two-window steps (without the convolution: train.tbptt_windows=2, train.grad_accum=2, 13,500 steps; specs
+#     fields_27k_fm10_seg2 and fields_27k_fm10_seg2_s1) score 0.8700 / 82.74 and 1.1468 / 76.67 over two seeds: they
+#     gain first mentions by 0.009 bits but lose 0.03 to 0.11 bits on rare repeats 256+ bytes back, so three windows
+#     are kept (the user, 12 Dec 2026).
+# Open: two sets only at 10M (code native and chem prose); the other five field sets are untested at this size. The
+#   convolution is untested at 3.4M (hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml does not have it). GDN-w is
+#   still ahead on first mentions, by 0.028 and 0.071 bits (~/hsn-handoff/FIRST-MENTIONS-10M-2026-12-09.md).
 #
 # In an experiment spec the family is hsn_t. A CUDA arm:
 #
@@ -74,11 +88,13 @@
 #                      hardware.event_kernel=fused, hardware.reader_compile=default]}
 #
 # Everything not listed keeps its Appendix A default (configs/_example.yaml).
-# Do not edit a recipe once a spec uses it (its arm ids would change): a new recipe gets a new file.
+# Do not edit a recipe once a spec uses it (its arm ids would change): a new recipe gets a new file. This file was
+# changed in place once, on 13 Dec 2026, by the user's decision, before any spec in the repository used it:
+# model.reader_short_conv 4 added (the arm ids above changed with it; the earlier ones need model.reader_short_conv=0).
 
 run_id: hsn_t_memory_words_carry_bal_qk_write_d128_10m
 seed: 0
-notes: "HSN-T with its memory writing at word ends, the reader carried across windows, the paper's balance loss, the reader's unrotated top block with normalised queries and keys, the keyed word cells written by the HSN with the gradient across three windows, the size-matched reader shift (a bank of two units), at about 10M parameters with the memory core at d 128 and a reader 320 x 6: hsn_t_memory_words_carry_bal_qk_write_r7u2 + model.d=128, model.reader_width=320, model.reader_layers=6, model.reader_rotary_pairs=[40,40,40,40,40,0], model.reader_qk_norm=[false,false,false,false,false,true], train.lr=6.25e-4."
+notes: "HSN-T with its memory writing at word ends, the reader carried across windows, the paper's balance loss, the reader's unrotated top block with normalised queries and keys, the keyed word cells written by the HSN with the gradient across three windows, the size-matched reader shift (a bank of two units), at about 10M parameters with the memory core at d 128, a reader 320 x 6 and the reader's short causal convolution of width 4: hsn_t_memory_words_carry_bal_qk_write_r7u2 + model.d=128, model.reader_width=320, model.reader_layers=6, model.reader_rotary_pairs=[40,40,40,40,40,0], model.reader_qk_norm=[false,false,false,false,false,true], model.reader_short_conv=4, train.lr=6.25e-4."
 profile: cpu # hardware profile: configs/hardware/<profile>.yaml; override with `profile=<name>`
 model_name: hsn_t
 
@@ -130,6 +146,7 @@ model: # Appendix A.1
   reader_layers: 6 # six blocks (hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml: 7)
   reader_rotary_pairs: [40, 40, 40, 40, 40, 0] # top0: the top block's queries and keys unrotated (hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml: [20, 20, 20, 20, 20, 20, 0])
   reader_qk_norm: [false, false, false, false, false, true] # the top (unrotated) block's queries and keys normalised per head (hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml: six false, then true)
+  reader_short_conv: 4 # every block's queries, keys and values through a depthwise causal convolution of width 4, starting as the identity (docs/amendments/reader_short_conv.md; added 13 Dec 2026; hsn_t_memory_words_carry_bal_qk_write_r7u2.yaml: 0)
   reader_span: null # no span (the carry refuses one: it is the reader's span) (hsn_t_memory_words.yaml: 32)
   reader_carry: 256 # every block reads up to 256 positions back in its document, across windows (hsn_t_memory_words.yaml: 0)
   cell_attention_heads: 0 # C-read off (as hsn_t_memory_words.yaml); with the carry it was measured once (header)
