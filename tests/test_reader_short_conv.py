@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 import pytest
 import test_wev_fused_trainer as fused_tests
@@ -1066,7 +1066,9 @@ def test_the_default_reader_is_mains_on_the_card(
 def test_the_default_compiled_read_is_mains_on_the_card(monkeypatch: pytest.MonkeyPatch) -> None:
     """``hardware.reader_compile``'s compiled read (inductor) of the 10M arm's reader at the
     default, under bf16 autocast, against main's read compiled the same way: the output and the
-    next cache bit for bit, the gradients to the attention backward's rounding."""
+    next cache bit for bit, from one compiled variant each. The gradients differ from run to run
+    on the card (the memory-efficient attention's backward adds with atomics), so they are held
+    to main's own spread: main's read run twice."""
     _cuda_or_skip()
     cfg = load_config(QK_RECIPE, list(ARM_10M)).model
     reader = Reader(cfg, seed=0).cuda().train()
@@ -1077,7 +1079,7 @@ def test_the_default_compiled_read_is_mains_on_the_card(monkeypatch: pytest.Monk
     reset[:, 0] = True
     params = [p for p in reader.parameters() if p.requires_grad]
 
-    def run() -> tuple[Tensor, Cache, tuple[Tensor | None, ...]]:
+    def run() -> tuple[Tensor, Cache, list[Tensor]]:
         torch._dynamo.reset()
         compiled = rc.CompiledReader(reader, ctx, "default")
         cache = reader.init_cache(8, "cuda")
@@ -1085,23 +1087,29 @@ def test_the_default_compiled_read_is_mains_on_the_card(monkeypatch: pytest.Monk
         with torch.autocast("cuda", dtype=torch.bfloat16):
             _, cache = compiled.read(tokens, reset, cache)
             out, kept = compiled.read(tokens.roll(1, 1), reset.roll(1, 1), cache)
-            grads = torch.autograd.grad(out.float().square().mean(), params, allow_unused=True)
+            grads = torch.autograd.grad(out.float().square().mean(), params)
         assert compiled.calls == 2 and len(compiled._variants) == 1
-        return out.detach(), kept, grads
+        assert _cache_entries(compiled) == 1
+        return out.detach(), kept, list(grads)
+
+    def apart(a: list[Tensor], b: list[Tensor]) -> float:
+        return max(float((x - y).abs().max()) for x, y in zip(a, b, strict=True))
 
     try:
         got = run()
         with monkeypatch.context() as patch:
             _use_mains_code(patch)
             want = run()
+            again = run()
     finally:
         torch._dynamo.reset()
-    assert torch.equal(got[0], want[0])
-    for a, b in zip(got[1], want[1], strict=True):
-        assert torch.equal(a, b)
-    for a, b in zip(got[2], want[2], strict=True):
-        assert a is not None and b is not None
-        assert float((a - b).abs().max()) <= 1e-3 * max(1e-6, float(b.abs().max()))
+    for other in (want, again):
+        assert torch.equal(got[0], other[0])
+        for a, b in zip(got[1], other[1], strict=True):
+            assert torch.equal(a, b)
+    spread, gap = apart(want[2], again[2]), apart(got[2], want[2])
+    scale = max(float(x.abs().max()) for x in want[2])
+    assert gap <= 4 * spread and gap <= 1e-2 * scale, (gap, spread, scale)
 
 
 @pytest.mark.cuda
@@ -1128,11 +1136,13 @@ CARD_STEPS = (
 )
 
 
-def _cache_entries(fn: Any) -> int:
-    """The compiled variants dynamo holds for ``fn``'s code: more than one is a recompile."""
+def _cache_entries(compiled: rc.CompiledReader) -> int:
+    """The compiled variants dynamo holds for the compiled reader's function (a copy of
+    ``reader_compile._read`` with its own code object, :func:`hsn.train.compile._compiler`):
+    more than one is a recompile."""
     from torch._dynamo.eval_frame import _debug_get_cache_entry_list
 
-    return len(_debug_get_cache_entry_list(fn.__code__))
+    return len(_debug_get_cache_entry_list(compiled._fn._torchdynamo_orig_callable.__code__))
 
 
 @pytest.mark.cuda
@@ -1167,7 +1177,7 @@ def test_the_recipe_arm_trains_with_the_key_on_the_card(tmp_path: Path) -> None:
         assert math.isfinite(a.loss) and abs(a.loss - b.loss) <= 0.05 * abs(b.loss), (a.step,)
     compiled = trainer._reader_compiled
     assert compiled is not None and compiled.calls >= 4 * 3 and len(compiled._variants) == 1
-    assert _cache_entries(rc._read) == 1, "the compiled reader recompiled"
+    assert _cache_entries(compiled) == 1, "the compiled reader recompiled"
     assert trainer._fused_events is not None and trainer._fused_events.calls == 4 * 3
     taps = _conv_parameters(trainer.model)
     assert len(taps) == 4 and all(p.is_cuda and bool(p.detach().any()) for p in taps.values())

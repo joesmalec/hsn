@@ -11,8 +11,10 @@ amendment number.
   losses, the metrics and the data.
 - At the default nothing changes: no new parameter, the reader's cache keeps its three tensors,
   every path runs the code it ran and gives the same outputs bit for bit (tested against main's
-  code on the CPU and on the card). The key is left out of the configuration hash and of the
-  experiment database's memory key at `0`, so every existing arm id stays.
+  code on the CPU and on the card). With `train.deterministic=true`, 110 training steps of the
+  10M arm on the card give main's losses and gradient norms bit for bit (110 of 110). The key is
+  left out of the configuration hash and of the experiment database's memory key at `0`, so
+  every existing arm id stays.
 
 ## Why
 
@@ -27,13 +29,15 @@ diagnosis found that this edge:
   of it on chem prose and all of it on code native;
 - is already there in a document's first 256 bytes, where GDN-w's state is as empty as the
   recipe's memory;
-- on chem prose peaks at bytes 2-4 inside a word (+0.072, +0.079 and +0.050 bits against +0.029
-  outside words);
+- on chem prose, at a document's start, peaks at bytes 2-4 inside a word (+0.072, +0.079 and
+  +0.050 bits against +0.029 outside words);
 - sits on words the training set teaches, most on words seen 10 to 999 times.
 
 GDN-w has a short causal convolution in every layer, and the HSN-T reader has none. The
 convolution is the cheap half of GDN-w's difference to test; the other half, its delta-rule
-state, is what the HSN memory is meant to be. A result on this key cannot separate the two.
+state, is what the HSN memory is meant to be. If the key closes part of the gap, that part was
+the convolution; what it leaves may be GDN-w's state, or a convolution that does not carry over
+to the reader.
 
 ## The change
 
@@ -89,15 +93,23 @@ its 9,771,195 (9,794,235 with the key).
 
 ## Speed
 
-110 steps of the 10M arm (d128L6, code native) alone on the RTX 3060, the recipe's CUDA path
-(the compiled reader, `hardware.compile_mode=default`, the fused event block, three windows a
-step), same session:
+110 steps of the 10M arm (d128L6, code native; the stored configuration of main's run with only
+the key changed) alone on the RTX 3060, on the recipe's CUDA path: the compiled reader,
+`hardware.compile_mode=default`, the fused event block, three windows a step. Same session,
+the step-time rule of the experiments (the median of 50 steps after the first 20, compile and
+statistics steps out):
 
-| | Median s/step (steps 21-110, stats steps out) | Wall rate, steps 11-110 |
+| | s/step | Peak memory reserved |
 |---|---:|---:|
-| main's run (kw-runs, 8,566 steps) | 0.245 | 0.279 (steps 100-300) |
-| this branch, `k = 0` | RESULT | RESULT |
-| this branch, `k = 4` | RESULT | RESULT |
+| main's run (kw-runs, all 8,566 eligible steps) | 0.245 | |
+| this branch, `k = 0` | 0.242 | 5.5 GB |
+| this branch, `k = 4` | **0.269** (+0.027, +11 %) | 7.2 GB (+1.7 GB) |
+
+- The key keeps the arm well under the 0.5 s limit.
+- The reader compiles once: one variant, 336 compiled reads, no recompile of it.
+- The extra memory is most likely the convolution's float32 work kept for the backward pass of
+  the three windows of a step (not measured apart). Two runs of the arm with the key would not
+  fit on the 12 GB card at once.
 
 ## Tests
 
@@ -114,9 +126,12 @@ step), same session:
   the compiled reader and three windows a segment equals the eager reader; resume is bit for
   bit; the gradient reaches the taps;
 - refusals and accepted settings; the parameter count of the 10M arm;
-- on the card (`-m cuda`): the default against main's code, eager and compiled; the recipe's
-  CUDA path with the key (no recompile); the CUDA-graph windows of the memory-off and the
-  word-event recipes.
+- on the card (`-m cuda`, 24 tests, all pass on the RTX 3060): the default against main's code,
+  eager (every path, float32 and bf16) and compiled (output and cache bit for bit; the
+  gradients within main's own run-to-run spread, since the memory-efficient attention's
+  backward adds with atomics); the recipe's CUDA path with the key (no recompile of the
+  reader); the CUDA-graph windows of the memory-off and the word-event recipes.
+- CPU suite: 3,334 passed.
 
 ## Run spec
 
